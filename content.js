@@ -31,6 +31,7 @@
         if (typeof initMathSymbols === 'function') initMathSymbols();
         if (typeof initVprGenerator === 'function') initVprGenerator();
         if (typeof initSchoolExplorer === 'function') initSchoolExplorer();
+        if (typeof initDebtorsHelper === 'function') initDebtorsHelper();
 
 
         isRunning = true;
