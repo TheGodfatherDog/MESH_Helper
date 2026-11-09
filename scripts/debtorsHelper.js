@@ -3,6 +3,8 @@
 (() => {
     'use strict';
 
+    const getApiBase = () => (typeof getMeshApiBase === "function" ? getMeshApiBase() : (typeof window !== 'undefined' && window.getMeshApiBase ? window.getMeshApiBase() : (typeof window !== 'undefined' ? window.location.origin : 'https://authedu.mosreg.ru')));
+
     const LOG = '[МЭШ Помогатор][DebtorsHelper]:';
     const BTN_ID = 'mesh-debtors-btn';
     const TARGET_PATH = '/teacher/study-process/journal/my';
@@ -34,25 +36,51 @@
     };
 
     async function getAuth() {
-        const s = await chrome.storage.session.get(['currentBearerToken', 'currentProfileId', 'currentAid']);
-        if (!s.currentBearerToken) throw new Error('Сессионный токен не найден. Обновите страницу МЭШ.');
-        const aidNum = Number(s.currentAid);
+        const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
+        let token = auth?.token, profileId = auth?.profileId, aid = auth?.aid;
+        if (!token) throw new Error('Сессионный токен не найден. Обновите страницу.');
+
+        if (!profileId) {
+            try {
+                const r = await fetch(`${getApiBase()}/api/ej/acl/v1/sessions`, {
+                    method: "POST",
+                    headers: {
+                        "accept": "application/json",
+                        "content-type": "application/json",
+                        "authorization": `Bearer ${token}`,
+                        "x-mes-subsystem": "teacherweb",
+                        "x-mes-hostid": "9",
+                        "x-mes-roleid": "9"
+                    },
+                    body: JSON.stringify({ auth_token: token })
+                });
+                if (r.ok) {
+                    const d = await r.json();
+                    const t = d.profiles?.find(p => p.type === 'teacher' || p.profile_type === 'teacher') || d.profiles?.[0];
+                    profileId = t?.id || "";
+                }
+            } catch (e) {}
+        }
+
+        const aidNum = Number(aid);
         return {
-            token: s.currentBearerToken,
-            pid: s.currentProfileId,
-            aid: (!isNaN(aidNum) && aidNum > 0 && aidNum < 100) ? aidNum : 26
+            token: token,
+            pid: profileId || "",
+            aid: (!isNaN(aidNum) && aidNum > 0 && aidNum < 100) ? aidNum : 14
         };
     }
 
     async function apiGet(url, sub = 'journalw', signal = null) {
         const auth = await getAuth();
+        const apiBase = getApiBase();
+        const resolvedUrl = url.startsWith('http') ? url.replace('${getApiBase()}', apiBase) : `${apiBase}${url.startsWith('/') ? '' : '/'}${url}`;
         const ctrl = new AbortController();
         if (signal) {
             if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
             signal.addEventListener('abort', () => ctrl.abort(), { once: true });
         }
         try {
-            const r = await fetch(url, {
+            const r = await fetch(resolvedUrl, {
                 headers: {
                     "authorization": `Bearer ${auth.token}`,
                     "profile-id": String(auth.pid),
@@ -76,7 +104,7 @@
         const auth = await getAuth();
 
         onProgress?.(10, 'Запрос списка ваших классов и групп...');
-        const prof = await apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/teacher_profiles/${auth.pid}?with_assigned_groups=true&with_replacement_groups=true`, 'teacherweb', signal);
+        const prof = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles/${auth.pid}?with_assigned_groups=true&with_replacement_groups=true`, 'teacherweb', signal);
         const allGroupIds = [...new Set([...(prof?.assigned_group_ids || []), ...(prof?.replacement_group_ids || [])].map(Number).filter(Boolean))];
 
         if (!allGroupIds.length) {
@@ -88,7 +116,7 @@
         for (let i = 0; i < allGroupIds.length; i += 50) {
             if (signal?.aborted) return null;
             const chunk = allGroupIds.slice(i, i + 50);
-            const gRes = await apiGet(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/groups?group_ids=${chunk.join(',')}&academic_year_id=${auth.aid}&per_page=100`, 'journalw', signal);
+            const gRes = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${chunk.join(',')}&academic_year_id=${auth.aid}&per_page=100`, 'journalw', signal);
             const list = Array.isArray(gRes) ? gRes : (gRes?.groups || []);
             groups.push(...list);
         }
@@ -99,7 +127,7 @@
         const dTo = new Date(dFrom); dTo.setDate(dFrom.getDate() + 13);
         const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-        const schRaw = await apiGet(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${auth.aid}&teacher_id=${auth.pid}&from=${fmt(dFrom)}&to=${fmt(dTo)}&original=true&per_page=300`, 'journalw', signal);
+        const schRaw = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${auth.aid}&teacher_id=${auth.pid}&from=${fmt(dFrom)}&to=${fmt(dTo)}&original=true&per_page=300`, 'journalw', signal);
         const schList = Array.isArray(schRaw) ? schRaw : (schRaw?.schedule_items || []);
 
         const groupLessonsPerWeek = {};
@@ -110,7 +138,7 @@
 
         // Проверяем сохраненные пользователем настройки валидатора оценок
         const sStore = await new Promise(r => chrome.storage.local.get(['activeTeacher', 'profiles'], r));
-        const activeT = sStore?.activeTeacher || 'default';
+        const activeT = (typeof getMeshActiveTeacher === 'function' ? getMeshActiveTeacher(sStore) : sStore?.activeTeacher) || 'default';
         const savedCustomMin = sStore?.profiles?.[activeT]?.classMinMarks || {};
 
         onProgress?.(55, 'Получение списков учеников...');
@@ -124,7 +152,7 @@
         for (let i = 0; i < sIdArr.length; i += 60) {
             if (signal?.aborted) return null;
             const chunk = sIdArr.slice(i, i + 60);
-            const nRes = await apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${chunk.join(',')}`, 'teacherweb', signal).catch(() => []);
+            const nRes = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${chunk.join(',')}`, 'teacherweb', signal).catch(() => []);
             (Array.isArray(nRes) ? nRes : []).forEach(p => {
                 pupilsMap[p.id || p.profile_id] = p.full_name || `${p.last_name || ''} ${p.first_name || ''}`.trim();
             });
@@ -135,7 +163,7 @@
         let page = 1;
         while (true) {
             if (signal?.aborted) return null;
-            const mRaw = await apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/marks?group_ids=${allGroupIds.join(',')}&per_page=1000&page=${page}`, 'journalw', signal);
+            const mRaw = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/marks?group_ids=${allGroupIds.join(',')}&per_page=1000&page=${page}`, 'journalw', signal);
             if (!Array.isArray(mRaw) || mRaw.length === 0) break;
             allMarks = allMarks.concat(mRaw.filter(m => !m.deleted_by));
             if (mRaw.length < 1000) break;

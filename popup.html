@@ -86,19 +86,25 @@
         <!-- Статусы сети (без громоздких рамок) -->
         <div class="mshhlpr-popup-status-container" id="networkStatusContainer">
             <div class="mshhlpr-popup-status-row">
+                <span>Проект:</span>
+                <span id="statusProject"><span
+                        style="background:#f0f0f0;color:#888;padding:2px 8px;font-size:11px;border-radius:12px;font-weight:600;">⏳
+                        Определение</span></span>
+            </div>
+            <div class="mshhlpr-popup-status-row">
                 <span>Подключение к Интернету:</span>
                 <span id="statusInternet"><span
                         style="background:#f0f0f0;color:#888;padding:2px 8px;font-size:11px;border-radius:12px;font-weight:600;">⏳
                         Загрузка</span></span>
             </div>
             <div class="mshhlpr-popup-status-row">
-                <span>Подключение к МЭШ:</span>
+                <span>Подключение к платформе:</span>
                 <span id="statusMesh"><span
                         style="background:#f0f0f0;color:#888;padding:2px 8px;font-size:11px;border-radius:12px;font-weight:600;">⏳
                         Загрузка</span></span>
             </div>
             <div class="mshhlpr-popup-status-row">
-                <span>Токен Госуслуг:</span>
+                <span>Токен авторизации:</span>
                 <span id="statusSession"><span
                         style="background:#f0f0f0;color:#888;padding:2px 8px;font-size:11px;border-radius:12px;font-weight:600;">⏳
                         Загрузка</span></span>
@@ -134,6 +140,7 @@
         </div>
     </div>
 
+    <script src="scripts/projectsConfig.js"></script>
     <script src="popup.js"></script>
 </body>
 

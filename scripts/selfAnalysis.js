@@ -1,6 +1,7 @@
 // scripts/selfAnalysis.js
 
 window.initSelfAnalysis = function () {
+    const getApiBase = () => (typeof getMeshApiBase === "function" ? getMeshApiBase() : (window.getMeshApiBase ? window.getMeshApiBase() : window.location.origin));
     const LOG_TAG = '[МЭШ Помогатор][SelfAnalysis]:';
     const BTN_ID = 'mshhlpr-self-analysis-btn';
     const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -25,9 +26,10 @@ window.initSelfAnalysis = function () {
     ];
 
     async function getAuthSession() {
-        const { currentBearerToken, currentProfileId } = await chrome.storage.session.get(['currentBearerToken', 'currentProfileId']);
-        if (!currentBearerToken) throw new Error('Сессионный токен не найден. Попробуйте обновить страницу МЭШ.');
-        return { token: `Bearer ${currentBearerToken}`, profileId: currentProfileId || '' };
+        const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
+        let token = auth?.token, profileId = auth?.profileId;
+        if (!token) throw new Error('Сессионный токен не найден. Попробуйте обновить страницу.');
+        return { token: `Bearer ${token}`, profileId: profileId || '' };
     }
 
     function waitForElement(selector, timeout = 10000) {
@@ -109,7 +111,7 @@ window.initSelfAnalysis = function () {
             const cleanToken = sessionAuth.token.replace('Bearer ', '').trim();
 
             updateStatus('Определение ФИО текущего преподавателя...');
-            const sessionData = await fetch("https://authedu.mosreg.ru/api/ej/acl/v1/sessions", {
+            const sessionData = await fetch(`${getApiBase()}/api/ej/acl/v1/sessions`, {
                 method: "POST",
                 headers: { "profile-id": String(sessionAuth.profileId), "x-mes-subsystem": "teacherweb", "accept": "application/json", "content-type": "application/json" },
                 body: JSON.stringify({ auth_token: cleanToken })
@@ -170,7 +172,7 @@ window.initSelfAnalysis = function () {
             for (let i = 0; i < subjects.length; i++) {
                 const sub = subjects[i];
                 updateStatus(`Загрузка данных по предмету [${i + 1}/${subjects.length}]: "${sub.name}"...`);
-                const url = `https://authedu.mosreg.ru/api/ej/report/teacher/v1/teachers_ext/json?academic_year_id=13&teachers_id=${activeTeacherId}&subject_id=${sub.id}`;
+                const url = `${getApiBase()}/api/ej/report/teacher/v1/teachers_ext/json?academic_year_id=13&teachers_id=${activeTeacherId}&subject_id=${sub.id}`;
 
                 try {
                     const data = await fetchReportWithFallback(url, activeTeacherId, sessionAuth.token);

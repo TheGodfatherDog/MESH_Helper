@@ -345,30 +345,69 @@
             };
 
             const fetchProfile = (token, pid) => {
-                fetch("https://authedu.mosreg.ru/api/ej/acl/v1/sessions", {
-                    method: "POST", headers: { "accept": "application/json", "authorization": `Bearer ${token}`, "content-type": "application/json", "profile-id": pid || "", "x-mes-hostid": "9", "x-mes-roleid": "9", "x-mes-subsystem": "teacherweb" }, body: JSON.stringify({ auth_token: token })
+                if (!token) return;
+                const cleanToken = token.replace(/^Bearer\s+/i, '').trim();
+                const apiBase = (typeof getMeshApiBase === "function" ? getMeshApiBase() : window.location.origin);
+                const proj = (typeof getCurrentProject === "function") ? getCurrentProject() : null;
+                const projId = proj?.id || '';
+
+                fetch(`${apiBase}/api/ej/acl/v1/sessions`, {
+                    method: "POST",
+                    headers: {
+                        "accept": "application/json",
+                        "authorization": `Bearer ${cleanToken}`,
+                        "content-type": "application/json",
+                        "profile-id": pid || "",
+                        "x-mes-hostid": "9",
+                        "x-mes-roleid": "9",
+                        "x-mes-subsystem": "teacherweb"
+                    },
+                    body: JSON.stringify({ auth_token: cleanToken })
                 }).then(r => r.ok ? r.json() : null).then(d => {
                     if (d?.first_name && d?.last_name) {
                         const name = `${d.last_name} ${d.first_name} ${d.middle_name || ""}`.trim();
-                        sessionStorage.setItem('msh_identity_resolved', 'true');
+                        try {
+                            sessionStorage.setItem('msh_active_teacher', name);
+                            sessionStorage.setItem('msh_identity_resolved', 'true');
+                        } catch (e) {}
+                        window.__msh_active_teacher = name;
+
                         chrome.storage.local.get(['activeTeacher', 'profiles', 'extensionEnabled', 'zipScheduleEnabled'], res => {
-                            if (res.activeTeacher === name) return;
                             const p = res.profiles || {};
                             if (!p[name]) p[name] = { extensionEnabled: res.extensionEnabled !== false, zipScheduleEnabled: res.zipScheduleEnabled !== false };
-                            chrome.storage.local.set({ activeTeacher: name, profiles: p, extensionEnabled: p[name].extensionEnabled, zipScheduleEnabled: p[name].zipScheduleEnabled });
+                            const toSave = {
+                                activeTeacher: name,
+                                profiles: p,
+                                extensionEnabled: p[name].extensionEnabled,
+                                zipScheduleEnabled: p[name].zipScheduleEnabled
+                            };
+                            if (projId) toSave[`activeTeacher_${projId}`] = name;
+                            chrome.storage.local.set(toSave);
                         });
                     }
                 }).catch(()=>{});
             };
 
-            chrome.storage.local.get(['activeTeacher'], l => chrome.storage.session.get(['currentBearerToken', 'currentProfileId'], s => {
-                if (l.activeTeacher && isValid(s.currentBearerToken)) return sessionStorage.setItem('msh_identity_resolved', 'true');
-                if (isValid(s.currentBearerToken) && !sessionStorage.getItem('msh_identity_resolved')) fetchProfile(s.currentBearerToken, s.currentProfileId);
-            }));
+            const tryResolveTeacher = async () => {
+                const resolved = (typeof sessionStorage !== 'undefined') && sessionStorage.getItem('msh_identity_resolved');
+                if (resolved && sessionStorage.getItem('msh_active_teacher')) {
+                    window.__msh_active_teacher = sessionStorage.getItem('msh_active_teacher');
+                    return;
+                }
+                const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
+                if (auth && auth.token && isValid(auth.token)) {
+                    fetchProfile(auth.token, auth.profileId);
+                }
+            };
+
+            tryResolveTeacher();
 
             chrome.storage.onChanged.addListener((c, a) => {
-                if (a === 'session' && c.currentBearerToken && !sessionStorage.getItem('msh_identity_resolved') && isValid(c.currentBearerToken.newValue)) {
-                    chrome.storage.session.get(['currentProfileId'], s => fetchProfile(c.currentBearerToken.newValue, s.currentProfileId));
+                if (a === 'session') {
+                    const resolved = (typeof sessionStorage !== 'undefined') && sessionStorage.getItem('msh_identity_resolved');
+                    if (!resolved) {
+                        tryResolveTeacher();
+                    }
                 }
             });
         };
@@ -382,7 +421,13 @@
         let tmr = null, init = true, isCollapsed = false, outsideTimer = null;
 
         const valid = () => { try { return !!chrome?.runtime?.id; } catch { clearInterval(tmr); return false; } };
-        const save = s => valid() && chrome.storage.session.set({ msh_network_status: s }).catch(() => {});
+        const save = s => {
+            if (!valid()) return;
+            const proj = (typeof getCurrentProject === 'function') ? getCurrentProject() : null;
+            const toSave = { msh_network_status: s };
+            if (proj?.id) toSave[`msh_network_status_${proj.id}`] = s;
+            chrome.storage.session.set(toSave).catch(() => {});
+        };
 
         const check = async () => {
             if (document.hidden || !valid()) return;
@@ -392,11 +437,22 @@
 
             const ctrl = new AbortController(), tid = setTimeout(() => ctrl.abort(), 10000);
             try {
-                const { currentBearerToken: t, currentProfileId: p } = await chrome.storage.session.get(['currentBearerToken', 'currentProfileId']);
-                const r = await fetch("https://authedu.mosreg.ru/api/ej/acl/v1/sessions", {
+                const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
+                if (!auth || !auth.token) return;
+
+                const apiBase = (typeof getMeshApiBase === "function" ? getMeshApiBase() : window.location.origin);
+                const r = await fetch(`${apiBase}/api/ej/acl/v1/sessions`, {
                     method: "POST",
-                    headers: { "accept": "application/json", "content-type": "application/json", "x-mes-hostid": "9", "x-mes-roleid": "9", "x-mes-subsystem": "teacherweb", ...(t && {"authorization": `Bearer ${t}`}), ...(p && {"profile-id": p}) },
-                    body: JSON.stringify({ auth_token: t || "" }),
+                    headers: {
+                        "accept": "application/json",
+                        "content-type": "application/json",
+                        "x-mes-hostid": "9",
+                        "x-mes-roleid": "9",
+                        "x-mes-subsystem": "teacherweb",
+                        "authorization": `Bearer ${auth.token}`,
+                        ...(auth.profileId && {"profile-id": String(auth.profileId)})
+                    },
+                    body: JSON.stringify({ auth_token: auth.token }),
                     signal: ctrl.signal
                 });
                 if ([401, 403].includes(r.status)) s.session = 'expired';

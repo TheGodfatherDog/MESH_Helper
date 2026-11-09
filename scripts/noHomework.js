@@ -3,7 +3,7 @@
 window.initNoHomework = function () {
     // 1. ЦЕНТРАЛИЗОВАННЫЕ СЕЛЕКТОРЫ
     const SEL = {
-        bellsBtn: '#mesh-b-btn',
+        controls: '#mshhlpr-schedule-controls',
         btnId: 'mesh-no-hw-btn',
         modalId: 'mshhlpr-no-hw-ui',
         day: '.nkAfYFPTIKgFNq2L',
@@ -211,8 +211,8 @@ window.initNoHomework = function () {
 
     function injectButton() {
         if (!location.pathname.includes('/schedule') || location.pathname.includes('/lesson') || document.getElementById(SEL.btnId)) return;
-        const bellBtn = document.querySelector(SEL.bellsBtn);
-        if (!bellBtn) return;
+        const controls = document.querySelector(SEL.controls) || document.querySelector('#mesh-ndo-tgl')?.closest('label')?.parentElement;
+        if (!controls) return;
 
         const btn = document.createElement('button');
         btn.id = SEL.btnId;
@@ -225,7 +225,7 @@ window.initNoHomework = function () {
             if (isRunning) return alert('Процесс уже выполняется.');
             showConfirmModal();
         };
-        bellBtn.after(btn);
+        controls.appendChild(btn);
     }
 
     let scheduled = false;

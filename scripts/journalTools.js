@@ -1,6 +1,7 @@
 // scripts/journalTools.js
 
 window.initJournalTools = function () {
+    const getApiBase = () => (typeof getMeshApiBase === "function" ? getMeshApiBase() : (window.getMeshApiBase ? window.getMeshApiBase() : window.location.origin));
     console.log('[МЭШ][journalTools] 🚀 Глобальная инициализация расширения.');
 
     // --- УТИЛИТЫ И КЭШ ---
@@ -55,7 +56,7 @@ window.initJournalTools = function () {
         try {
             const stIds = [...new Set(cells.map(c => c.dataset.testComponent.match(/markCell-(\d+)_/)?.[1]).filter(Boolean))];
             const h = await getHeaders();
-            const r = await fetch(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/marks?group_ids=${gId}&student_profile_ids=${stIds.join(',')}&per_page=1000&page=1`, { headers: { ...h, "x-mes-subsystem": "journalw" } });
+            const r = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/marks?group_ids=${gId}&student_profile_ids=${stIds.join(',')}&per_page=1000&page=1`, { headers: { ...h, "x-mes-subsystem": "journalw" } });
             const list = r.ok ? await r.json() : [];
 
             cells.forEach(c => {
@@ -110,19 +111,20 @@ window.initJournalTools = function () {
     }
 
     async function getHeaders() {
-        const { currentBearerToken, currentProfileId, currentAid } = await chrome.storage.session.get(['currentBearerToken', 'currentProfileId', 'currentAid']);
-        if (!currentBearerToken) throw new Error('Сессионные токены не найдены');
+        const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
+        let token = auth?.token, profileId = auth?.profileId, aid = auth?.aid;
+        if (!token) throw new Error('Сессионные токены не найдены');
         
-        const aid = currentAid || getPageAcademicYearId() || new URLSearchParams(location.search).get('academic_year_id') || "13";
+        const finalAid = aid || getPageAcademicYearId() || new URLSearchParams(location.search).get('academic_year_id') || "14";
         
         const h = { 
-            "authorization": `Bearer ${currentBearerToken}`, 
-            "profile-id": currentProfileId || "", 
+            "authorization": `Bearer ${token}`, 
+            "profile-id": profileId || "", 
             "x-mes-hostid": "9", 
             "x-mes-roleid": "9", 
             "content-type": "application/json" 
         };
-        if (aid) h["aid"] = String(aid);
+        if (finalAid) h["aid"] = String(finalAid);
         return h;
     }
 
@@ -141,7 +143,7 @@ window.initJournalTools = function () {
             const todayIso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
             const isToday = dStr => (dStr === todayRu || dStr === todayIso);
 
-            const attRes = await fetch(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/attendances?group_ids=${groupId}&class_level_id=${lvl}&academic_year_id=${targetAid}&start_at=01.09.${y}&stop_at=31.08.${y + 1}&page=1&per_page=1000`, {
+            const attRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/attendances?group_ids=${groupId}&class_level_id=${lvl}&academic_year_id=${targetAid}&start_at=01.09.${y}&stop_at=31.08.${y + 1}&page=1&per_page=1000`, {
                 headers: { ...h, "aid": targetAid, "x-mes-subsystem": "journalw" }
             });
 
@@ -166,7 +168,7 @@ window.initJournalTools = function () {
         classCache = { groupId, classUnitId: null, className: "", profiles: [], absentIds: [], isLoaded: false, isLoading: true, classLevelId: null };
         try {
             const h = await getHeaders();
-            const d = await (await fetch(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
+            const d = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
             
             classCache.classUnitId = d.class_unit_id || d.class_unit?.id || null;
             classCache.className = d.class_unit_name || d.name || "";
@@ -177,7 +179,7 @@ window.initJournalTools = function () {
             if (d.student_ids && d.student_ids.length > 0) {
                 profs = (await Promise.all(d.student_ids.map(async id => {
                     try {
-                        const pData = await (await fetch(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/student_profiles/${id}?with_user_info=true&with_archived_groups=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json();
+                        const pData = await (await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${id}?with_user_info=true&with_archived_groups=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json();
                         const p = pData.user || pData.person || pData;
                         
                         if (!classCache.classUnitId && pData?.class_unit?.id) {
@@ -200,7 +202,7 @@ window.initJournalTools = function () {
             // 2. Архивный класс
             else {
                 try {
-                    const archRes = await fetch(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/student_profiles?group_ids=${groupId}&with_archived_groups=true&with_user_info=true&per_page=150`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } });
+                    const archRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles?group_ids=${groupId}&with_archived_groups=true&with_user_info=true&per_page=150`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } });
                     if (archRes.ok) {
                         const archList = await archRes.json();
                         const rawList = Array.isArray(archList) ? archList : (archList.student_profiles || []);
@@ -516,14 +518,14 @@ window.initJournalTools = function () {
 
         try {
             const h = await getHeaders();
-            const groupData = await (await fetch(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
+            const groupData = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
             
             let firstStudentId = groupData.student_ids?.[0];
             let mentorName = "Не назначен";
             let className = groupData.class_unit_name || "?";
 
             if (firstStudentId) {
-                const prof = await (await fetch(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/student_profiles/${firstStudentId}?with_user_info=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json();
+                const prof = await (await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${firstStudentId}?with_user_info=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json();
                 mentorName = prof.mentors?.[0]?.name || "Не назначен";
                 className = prof.class_unit?.name || className;
             }
@@ -791,7 +793,7 @@ window.initJournalTools = function () {
         valCache.classMinMarks = valCache.classMinMarks || {};
         if (valCache.classMinMarks[groupId] === undefined) {
             const s = await new Promise(r => chrome.storage.local.get(['activeTeacher', 'profiles', 'msh_val_cfg'], r));
-            const t = s.activeTeacher || 'default';
+            const t = (typeof getMeshActiveTeacher === 'function' ? getMeshActiveTeacher(s) : s.activeTeacher) || 'default';
             valCache.classMinMarks[groupId] = s.profiles?.[t]?.classMinMarks?.[groupId] ?? recommendedMin;
             if (!valCfg) valCfg = s.msh_val_cfg || { isActive: false };
         }
@@ -840,7 +842,7 @@ window.initJournalTools = function () {
                 valCache.classMinMarks[groupId] = valCfg.minMarks = newVal;
                 updateHint(newVal);
                 const s = await new Promise(r => chrome.storage.local.get(['profiles', 'activeTeacher'], r));
-                const t = s.activeTeacher || 'default', p = s.profiles || {};
+                const t = (typeof getMeshActiveTeacher === 'function' ? getMeshActiveTeacher(s) : s.activeTeacher) || 'default', p = s.profiles || {};
                 if (!p[t]) p[t] = {};
                 (p[t].classMinMarks = p[t].classMinMarks || {})[groupId] = newVal;
                 chrome.storage.local.set({ profiles: p, msh_val_cfg: valCfg });
@@ -1267,7 +1269,7 @@ window.initJournalTools = function () {
             const h = await getHeaders();
             let unitId = (classCache.groupId === groupId && classCache.classUnitId) ? classCache.classUnitId : null;
             if (!unitId) {
-                const gd = await (await fetch(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" }, signal: csAbort.signal })).json();
+                const gd = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" }, signal: csAbort.signal })).json();
                 unitId = gd.class_unit_id || gd.class_unit?.id;
                 if (classCache.groupId === groupId) classCache.classUnitId = unitId;
             }
@@ -1278,7 +1280,7 @@ window.initJournalTools = function () {
             }
 
             const tid = setTimeout(() => csAbort.abort(), 10000);
-            const res = await fetch(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${h.aid}&class_unit_id=${unitId}&from=${iso}&to=${iso}&with_lesson_info=true&with_rooms_info=true&page=1&per_page=50&original=true`, { headers: { ...h, "x-mes-subsystem": "journalw" }, signal: csAbort.signal });
+            const res = await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${h.aid}&class_unit_id=${unitId}&from=${iso}&to=${iso}&with_lesson_info=true&with_rooms_info=true&page=1&per_page=50&original=true`, { headers: { ...h, "x-mes-subsystem": "journalw" }, signal: csAbort.signal });
             clearTimeout(tid);
 
             const raw = await res.json();
@@ -1292,7 +1294,7 @@ window.initJournalTools = function () {
 
             const missG = [...new Set(list.map(l => l.group_id).filter(id => id && !grpCache.has(id)))];
             if (missG.length) {
-                const gData = await (await fetch(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/groups?group_ids=${missG.join(',')}&academic_year_id=${h.aid}&per_page=100`, { headers: { ...h, "x-mes-subsystem": "journalw" }, signal: csAbort.signal })).json();
+                const gData = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${missG.join(',')}&academic_year_id=${h.aid}&per_page=100`, { headers: { ...h, "x-mes-subsystem": "journalw" }, signal: csAbort.signal })).json();
                 (Array.isArray(gData) ? gData : (gData.groups || [])).forEach(g => grpCache.set(g.id, g.subject_name || '—'));
             }
 
@@ -1307,7 +1309,11 @@ window.initJournalTools = function () {
                     endStr: eStr,
                     time: sM ? `${sStr}–${eStr}` : '—',
                     sub: grpCache.get(l.group_id) || l.subject_name || '—',
-                    room: String(l.room_name || l.room_number || '').replace(/^(каб\.?|кабинет)\s*/i, '').match(/^(\d+[\wа-яА-ЯёЁ-]*)\b/)?.[1] || l.room_name || '—',
+                    room: (() => {
+                        const raw = String(l.room_number || l.room_name || l.room?.number || l.room?.name || '').replace(/^(каб\.?|кабинет)\s*/i, '').trim();
+                        const m = raw.match(/^(\d+[\wа-яА-ЯёЁ-]*)\b/);
+                        return m ? m[1] : (raw || '—');
+                    })(),
                     rawTeacher: l.teacher_name || '',
                     teacher: l.teacher_name ? l.teacher_name.split(/\s+/).map((p, i) => i ? p[0] + '.' : p).slice(0, 3).join(' ') : '—'
                 };
@@ -1434,7 +1440,7 @@ window.initJournalTools = function () {
             if (cachedStudent) {
                 studentId = cachedStudent.id;
             } else {
-                const archRes = await fetch(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/student_profiles?group_ids=${groupId}&with_archived_groups=true&with_user_info=true&per_page=150`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } });
+                const archRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles?group_ids=${groupId}&with_archived_groups=true&with_user_info=true&per_page=150`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } });
                 if (archRes.ok) {
                     const rawList = await archRes.json();
                     const list = Array.isArray(rawList) ? rawList : (rawList.student_profiles || []);
@@ -1450,7 +1456,7 @@ window.initJournalTools = function () {
 
             if (!studentId) throw new Error('Не удалось найти ученика в списке класса.');
 
-            const raw = await (await fetch(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/student_profiles/${studentId}?with_user_info=true&with_attendances_count=true&with_archived_groups=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json();
+            const raw = await (await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${studentId}?with_user_info=true&with_attendances_count=true&with_archived_groups=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json();
             
             const source = raw.user || raw.person || raw;
             const fio = source.full_name || raw.user_name || `${source.last_name} ${source.first_name} ${source.middle_name || ''}`.trim();

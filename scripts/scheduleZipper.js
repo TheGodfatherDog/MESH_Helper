@@ -21,11 +21,6 @@ const SELECTORS = {
     scheduleControls: '#mshhlpr-schedule-controls',
     zipToggle: '#mesh-zip-tgl',
     ndoToggle: '#mesh-ndo-tgl',
-    bellButton: '#mesh-b-btn',
-    bellModal: '#mesh-bell-modal',
-    bellText: '#mesh-b-text',
-    bellReset: '#mesh-b-res',
-    bellSave: '#mesh-b-sav',
     scheduleCss: '#mshhlpr-sch-css',
     printButton: '#mesh-print-schedule-btn',
     globalStatTooltip: '#mshhlpr-global-stat-tooltip',
@@ -81,6 +76,7 @@ window.initScheduleZipper = function () {
 
     let STATE = { zip: true, ndo: false };
     let BELLS_TEXT = "", PARSED_BELLS = [], ACTIVE_TEACHER = null;
+    let USER_HAS_CUSTOM_BELLS = false;
     let mainObserver = null, isTogglingWeekend = false;
     let debounceTimer = null, isProcessingDom = false;
     const BELL_BY_NUM = new Map();
@@ -93,37 +89,77 @@ window.initScheduleZipper = function () {
         } catch { return null; }
     };
 
-    function updateParsedBells() {
-        PARSED_BELLS = [];
-        BELL_BY_NUM.clear();
-        const raw = BELLS_TEXT || CONFIG.DEFAULT_BELLS;
-
-        raw.split('\n').forEach(line => {
-            const m = line.match(/(?:(\d+)\s*урок\s*)?(\d{1,2}[:.]\d{2})\s*-\s*(\d{1,2}[:.]\d{2})/i);
+    /**
+     * Автопонимание звонков: динамически анализирует все уроки недели на странице,
+     * группирует интервалы начала уроков в единую сетку звонков школы
+     * с поддержкой различной продолжительности (45, 40, 35, 30 минут).
+     */
+    function detectBellsFromDOM(days) {
+        const rawTimes = [];
+        days.forEach(day => day.querySelectorAll(CONFIG.SEL.lesson).forEach(l => {
+            const m = (l.querySelector(CONFIG.SEL.time)?.textContent || '').match(/(\d{1,2}[:.]\d{2})\s*[-–—]\s*(\d{1,2}[:.]\d{2})/);
             if (m) {
-                const s = timeToMins(m[2]), e = timeToMins(m[3]);
-                if (s !== null && e !== null) {
-                    const bell = {
-                        num: m[1] ? parseInt(m[1], 10) : (PARSED_BELLS.length + 1),
-                        start: s,
-                        end: e,
-                        orig: `${m[2].replace('.', ':')}-${m[3].replace('.', ':')}`
-                    };
-                    PARSED_BELLS.push(bell);
-                    BELL_BY_NUM.set(bell.num, bell);
-                }
+                const s = timeToMins(m[1]), e = timeToMins(m[2]);
+                if (s !== null && e !== null && e > s) rawTimes.push({ s, e, orig: `${m[1].replace('.', ':')}-${m[2].replace('.', ':')}` });
+            }
+        }));
+        if (!rawTimes.length) return [];
+        rawTimes.sort((a, b) => a.s - b.s);
+
+        const clusters = [];
+        rawTimes.forEach(it => {
+            const c = clusters.find(c => Math.abs(c.avg - it.s) <= 18);
+            if (c) {
+                c.items.push(it);
+                c.avg = c.items.reduce((sum, x) => sum + x.s, 0) / c.items.length;
+            } else {
+                clusters.push({ avg: it.s, items: [it] });
             }
         });
+        clusters.sort((a, b) => a.avg - b.avg);
 
+        let num = 1;
+        if (clusters[0].avg > timeToMins("09:15")) {
+            num += Math.max(0, Math.round((clusters[0].avg - timeToMins("08:30")) / 50));
+        }
+
+        return clusters.map(c => {
+            const avgS = Math.round(c.items.reduce((sum, x) => sum + x.s, 0) / c.items.length);
+            const avgE = Math.round(c.items.reduce((sum, x) => sum + x.e, 0) / c.items.length);
+            return { num: num++, start: avgS, end: avgE, orig: c.items[0].orig };
+        });
+    }
+
+    function parseBellText(text) {
+        return (text || '').split('\n').map(line => {
+            const m = line.match(/(?:(\d+)\s*урок\s*)?(\d{1,2}[:.]\d{2})\s*-\s*(\d{1,2}[:.]\d{2})/i);
+            if (!m) return null;
+            const s = timeToMins(m[2]), e = timeToMins(m[3]);
+            return (s !== null && e !== null) ? {
+                num: m[1] ? parseInt(m[1], 10) : null,
+                start: s,
+                end: e,
+                orig: `${m[2].replace('.', ':')}-${m[3].replace('.', ':')}`
+            } : null;
+        }).filter(Boolean).map((b, idx) => ({ ...b, num: b.num || (idx + 1) }));
+    }
+
+    function updateParsedBells(detectedBells = null) {
+        PARSED_BELLS = (detectedBells && detectedBells.length)
+            ? [...detectedBells]
+            : parseBellText(BELLS_TEXT || CONFIG.DEFAULT_BELLS);
         PARSED_BELLS.sort((a, b) => a.start - b.start);
+        BELL_BY_NUM.clear();
+        PARSED_BELLS.forEach(b => BELL_BY_NUM.set(b.num, b));
+        if (detectedBells && detectedBells.length) window.MESH_AUTO_BELLS = PARSED_BELLS;
     }
 
     const syncState = (res) => {
-        ACTIVE_TEACHER = res.activeTeacher || 'default';
+        ACTIVE_TEACHER = (typeof getMeshActiveTeacher === 'function' ? getMeshActiveTeacher(res) : res.activeTeacher) || 'default';
         const profile = res.profiles?.[ACTIVE_TEACHER] || res.profiles?.['undefined'] || {};
         STATE.zip = profile.zipScheduleEnabled !== false;
         STATE.ndo = profile.ndoHidden === true;
-        BELLS_TEXT = profile.bellSchedule || res.globalBellSchedule || CONFIG.DEFAULT_BELLS;
+        BELLS_TEXT = profile.bellSchedule?.trim() || "";
         updateParsedBells();
     };
 
@@ -155,7 +191,6 @@ window.initScheduleZipper = function () {
         document.getElementById('mshhlpr-sch-css')?.remove();
         document.getElementById('mshhlpr-schedule-controls')?.remove();
         document.getElementById('mshhlpr-global-stat-tooltip')?.remove();
-        document.getElementById('mesh-bell-modal')?.remove();
     }
 
     function startObserver() {
@@ -205,27 +240,11 @@ window.initScheduleZipper = function () {
     const getBellByNumber = num => BELL_BY_NUM.get(num) || PARSED_BELLS.find(b => b.num === num);
 
     function getLessonSlotIndex(timeText, fallbackIndex) {
-        if (!timeText) return fallbackIndex || 1;
-        const match = timeText.match(/(\d{1,2}[:.]\d{2})/);
-        if (!match) return fallbackIndex || 1;
-
-        const startMins = timeToMins(match[1]);
-        if (startMins === null) return fallbackIndex || 1;
-
-        for (let i = 0; i < PARSED_BELLS.length; i++) {
-            const bell = PARSED_BELLS[i];
-            const diff = Math.abs(bell.start - startMins);
-            if (diff <= 15) return bell.num;
-            if (bell.start > startMins) {
-                const prev = PARSED_BELLS[i - 1];
-                if (!prev) return bell.num;
-                return Math.abs(prev.start - startMins) <= Math.abs(bell.start - startMins) ? prev.num : bell.num;
-            }
-        }
-        return PARSED_BELLS[PARSED_BELLS.length - 1]?.num || (fallbackIndex || 1);
+        const m = (timeText || '').match(/(\d{1,2}[:.]\d{2})/);
+        const startMins = m ? timeToMins(m[1]) : null;
+        if (startMins === null || !PARSED_BELLS.length) return fallbackIndex || 1;
+        return PARSED_BELLS.reduce((best, b) => Math.abs(b.start - startMins) < Math.abs(best.start - startMins) ? b : best, PARSED_BELLS[0]).num;
     }
-
-
 
     let cabQueue = [];
     let isFetchingCabs = false;
@@ -551,6 +570,12 @@ window.initScheduleZipper = function () {
         const days = Array.from(document.querySelectorAll(SELECTORS.day));
         if (!days.length) return;
 
+        // Автопонимание звонков из текущего расписания страницы
+        const autoBells = detectBellsFromDOM(days);
+        if (autoBells.length > 0) {
+            updateParsedBells(autoBells);
+        }
+
         if (STATE.zip) checkAndSyncEmptyWeekends(days);
 
         document.body.classList.toggle('mshhlpr-zipping-active', STATE.zip);
@@ -588,6 +613,7 @@ window.initScheduleZipper = function () {
                 const timeText = l.querySelector(CONFIG.SEL.time)?.textContent.trim() || '';
                 const slotNum = getLessonSlotIndex(timeText, lIdx + 1);
 
+                
                 const mrkBadge = l.querySelector(CONFIG.SEL.btnMark);
                 const hwBadge = l.querySelector(CONFIG.SEL.btnHw);
 
@@ -881,7 +907,7 @@ window.initScheduleZipper = function () {
     }
 
     const saveState = () => chrome.storage.local.get(['activeTeacher', 'profiles'], res => {
-        const key = res.activeTeacher || ACTIVE_TEACHER || 'default';
+        const key = (typeof getMeshActiveTeacher === 'function' ? getMeshActiveTeacher(res) : res.activeTeacher) || ACTIVE_TEACHER || 'default';
         ACTIVE_TEACHER = key;
         const p = res.profiles || {};
         if (!p[key]) p[key] = {};
@@ -931,9 +957,6 @@ window.initScheduleZipper = function () {
             controls.innerHTML = `
                 ${tgl('mesh-zip-tgl', 'Сжать', STATE.zip)}
                 ${tgl('mesh-ndo-tgl', 'Скрыть НДО', STATE.ndo)}
-                <button id="mesh-b-btn" class="mshhlpr-universal-toggle-btn mshhlpr-compact-toggle" type="button">
-                    <span class="mshhlpr-universal-toggle-text">🔔 Звонки</span>
-                </button>
             `;
 
             const printBtn = document.querySelector(SELECTORS.printButton);
@@ -948,60 +971,10 @@ window.initScheduleZipper = function () {
                 STATE.ndo = e.target.checked;
                 saveState();
             });
-            document.querySelector(SELECTORS.bellButton)?.addEventListener('click', openBellModal);
         } else {
             const printBtn = document.querySelector(SELECTORS.printButton);
             if (printBtn && printBtn.parentElement === aside && printBtn.nextElementSibling !== controls) printBtn.after(controls);
         }
-    }
-
-    function openBellModal() {
-        if (document.querySelector(SELECTORS.bellModal)) return;
-        const ov = document.createElement('div');
-        ov.id = 'mesh-bell-modal';
-        ov.className = 'mshhlpr-modal-overlay';
-        ov.innerHTML = `
-            <div class="mshhlpr-modal-content" style="width:450px">
-                <div class="mshhlpr-modal-header">
-                    <span>🔔 Расписание звонков</span>
-                    <button class="mshhlpr-modal-close" type="button">&times;</button>
-                </div>
-                <div class="mshhlpr-modal-body" style="flex-direction:column;padding:20px">
-                    <div style="font-size:13px;color:#666;margin-bottom:15px;text-align:left;line-height:1.4">
-                        Укажите звонки текстом. Они определяют порядок слотов и печать PDF.<br>
-                        <b>Формат:</b> <code>1 урок 08:30-09:10</code>
-                    </div>
-                    <textarea id="mesh-b-text" style="width:100%;height:260px;font-family:monospace;font-size:13px;padding:12px;border:1px solid #ccc;border-radius:6px;resize:vertical;box-sizing:border-box">${BELLS_TEXT}</textarea>
-                </div>
-                <div class="mshhlpr-modal-footer" style="justify-content:flex-end;gap:10px">
-                    <button id="mesh-b-res" type="button" class="mshhlpr-action-btn-secondary">Сбросить</button>
-                    <button id="mesh-b-sav" type="button" class="mshhlpr-action-btn-primary">Сохранить</button>
-                </div>
-            </div>`;
-        document.body.appendChild(ov);
-
-        const close = () => ov.remove();
-        ov.querySelector(SELECTORS.modalClose).onclick = close;
-        ov.onclick = e => e.target === ov && close();
-
-        document.querySelector(SELECTORS.bellReset).onclick = () => {
-            document.querySelector(SELECTORS.bellText).value = CONFIG.DEFAULT_BELLS;
-        };
-
-        document.querySelector(SELECTORS.bellSave).onclick = () => {
-            chrome.storage.local.get(['activeTeacher', 'profiles'], res => {
-                const key = res.activeTeacher || ACTIVE_TEACHER || 'default';
-                ACTIVE_TEACHER = key;
-                const profiles = res.profiles || {};
-                if (!profiles[key]) profiles[key] = {};
-                profiles[key].bellSchedule = document.querySelector(SELECTORS.bellText).value.trim();
-                chrome.storage.local.set({ profiles }, () => {
-                    updateParsedBells();
-                    runPipeline();
-                    close();
-                });
-            });
-        };
     }
 
     function injectStyles() {

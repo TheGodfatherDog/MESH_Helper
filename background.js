@@ -1,4 +1,10 @@
 // background.js
+try {
+    importScripts('scripts/projectsConfig.js');
+} catch (e) {
+    console.warn('[МЭШ][background.js] Не удалось импортировать projectsConfig.js:', e);
+}
+
 console.log('[МЭШ][background.js] Скрипт инициализирован.');
 
 chrome.runtime.onInstalled.addListener((details) => {
@@ -18,13 +24,31 @@ chrome.runtime.onInstalled.addListener((details) => {
 });
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    console.log('[МЭШ][background.js] Получено сообщение:', request);
+    if (request && request.action === 'getTabId') {
+        sendResponse({ tabId: sender.tab ? sender.tab.id : null });
+        return false;
+    }
     if (request && request.action === 'openVprGenerator') {
         chrome.tabs.create({ url: chrome.runtime.getURL('scripts/VPRGenerator/vpr.html') });
         sendResponse({ ok: true });
+        return false;
     }
     return true; 
 });
+
+// Очистка сессионных токенов закрытых вкладок
+if (chrome.tabs && chrome.tabs.onRemoved) {
+    chrome.tabs.onRemoved.addListener((tabId) => {
+        if (chrome.storage.session) {
+            chrome.storage.session.remove([
+                `token_tab_${tabId}`,
+                `profileId_tab_${tabId}`,
+                `aid_tab_${tabId}`,
+                `project_tab_${tabId}`
+            ]).catch(() => {});
+        }
+    });
+}
 
 // Синхронизация профилей учителей
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -58,6 +82,15 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 // [БЕЗОПАСНО] Перехватчик пишет токен ТОЛЬКО в оперативную память (RAM)
+const requestFilterUrls = (typeof getMeshWebRequestUrls === 'function')
+    ? getMeshWebRequestUrls()
+    : [
+        "*://authedu.mosreg.ru/api/*",
+        "*://school.mos.ru/api/*",
+        "*://*.mosreg.ru/api/*",
+        "*://*.mos.ru/api/*"
+    ];
+
 chrome.webRequest.onBeforeSendHeaders.addListener(
     (details) => {
         let authToken = null;
@@ -80,14 +113,50 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
         }
 
         // Записываем данные сессии строго в chrome.storage.session (RAM)
+        // с разделением по вкладкам, проектам и доменам
         if (authToken) {
-            chrome.storage.session.set({
-                currentBearerToken: authToken.replace('Bearer ', ''),
+            const cleanToken = authToken.replace(/^Bearer\s+/i, '');
+            let targetHost = '';
+            try {
+                targetHost = new URL(details.url).hostname;
+            } catch (e) {}
+
+            let initiatorHost = '';
+            if (details.initiator) {
+                try {
+                    initiatorHost = new URL(details.initiator).hostname;
+                } catch (e) {}
+            }
+
+            const proj = (typeof findProjectByHost === 'function')
+                ? (findProjectByHost(initiatorHost) || findProjectByHost(targetHost))
+                : null;
+            const projectId = proj?.id || null;
+
+            const sessionData = {
+                currentBearerToken: cleanToken,
                 currentProfileId: profileId || "",
                 ...(aid && { currentAid: aid })
-            });
+            };
+
+            const setScoped = (scope) => {
+                if (!scope) return;
+                sessionData[`token_${scope}`] = cleanToken;
+                if (profileId) sessionData[`profileId_${scope}`] = profileId;
+                if (aid) sessionData[`aid_${scope}`] = aid;
+            };
+
+            if (details.tabId && details.tabId > 0) {
+                setScoped(`tab_${details.tabId}`);
+                if (projectId) sessionData[`project_tab_${details.tabId}`] = projectId;
+            }
+            if (projectId) setScoped(`proj_${projectId}`);
+            if (targetHost) setScoped(targetHost);
+            if (initiatorHost && initiatorHost !== targetHost) setScoped(initiatorHost);
+
+            chrome.storage.session.set(sessionData);
         }
     },
-    { urls: ["*://authedu.mosreg.ru/api/*"] },
+    { urls: requestFilterUrls },
     ["requestHeaders"]
 );

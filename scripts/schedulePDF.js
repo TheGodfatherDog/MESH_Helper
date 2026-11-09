@@ -128,16 +128,17 @@
             .filter(t => t.includes('-')))]
             .sort((a, b) => timeToMins(a.split('-')[0]) - timeToMins(b.split('-')[0]));
 
-        let parsedBells = [], activeTeacher = storageData.activeTeacher || "Учитель";
+        let parsedBells = [], activeTeacher = (typeof getMeshActiveTeacher === "function" ? getMeshActiveTeacher(storageData) : storageData.activeTeacher) || "Учитель";
         try {
-            const bells = storageData.profiles?.[activeTeacher]?.bellSchedule || storageData.globalBellSchedule || window.MESH_DEFAULT_BELLS || '';
-            bells.split('\n').forEach(line => {
-                const m = line.match(/(?:(\d+)\s*урок\s*)?(\d{1,2}[:.]\d{2})\s*-\s*(\d{1,2}[:.]\d{2})/i);
-                if (m) {
-                    const s = timeToMins(m[2]);
-                    if (s) parsedBells.push({ num: m[1] ? parseInt(m[1]) : null, start: s });
-                }
-            });
+            if (window.MESH_AUTO_BELLS && window.MESH_AUTO_BELLS.length) {
+                parsedBells = window.MESH_AUTO_BELLS;
+            } else {
+                const rawBells = storageData.profiles?.[activeTeacher]?.bellSchedule || storageData.globalBellSchedule || window.MESH_DEFAULT_BELLS || '';
+                parsedBells = rawBells.split('\n').map(l => {
+                    const m = l.match(/(?:(\d+)\s*урок\s*)?(\d{1,2}[:.]\d{2})/i);
+                    return m ? { num: m[1] ? +m[1] : null, start: timeToMins(m[2]) } : null;
+                }).filter(Boolean);
+            }
         } catch (e) {}
 
         const dMap = { 'по':1, 'пн':1, 'вт':2, 'ср':3, 'че':4, 'чт':4, 'пя':5, 'пт':5, 'су':6, 'сб':6, 'во':7, 'вс':7 };
@@ -156,17 +157,29 @@
                 if (!timeStr || !grp) return;
 
                 let cab = '';
-                l.querySelectorAll('span, div').forEach(el => {
-                    const txt = el.textContent.trim();
-                    if (/^(каб\.?\s*\d+|кабинет\s*\d+|\d{3}[а-я]?|спортзал|акт\.?\s*зал|библиотека|мастерская|ндо)/i.test(txt) || (txt.length <= 5 && /^\d+$/.test(txt))) cab = txt;
-                });
+                const cabEl = l.querySelector('.msh-injected-cab, .HEbRoGG3le4LuAeo, [class*="cabinet"], [class*="Room"]');
+                if (cabEl && cabEl.textContent.trim()) {
+                    cab = cabEl.textContent.trim();
+                }
+                if (!cab) {
+                    l.querySelectorAll('span, div').forEach(el => {
+                        if (cab) return;
+                        const txt = el.textContent.trim();
+                        if (txt.length > 50) return;
+                        if (/^(каб\.?|кабинет)\s+/i.test(txt) ||
+                            /^(спортзал|акт\.?\s*зал|библиотека|мастерская|ндо)/i.test(txt) ||
+                            /^\d{2,4}[а-яёa-z]?$/i.test(txt)) {
+                            cab = txt;
+                        }
+                    });
+                }
 
                 const isNdo = NDO_KEYS.some(kw => grp.toLowerCase().includes(kw) || cab.toLowerCase().includes(kw));
                 const parsed = isNdo ? { className: grp, subject: '' } : parseDOMText(grp, activeTeacher);
                 const sMins = timeToMins(timeStr.split('-')[0]);
 
                 lessons.push({
-                    lesson_number: parsedBells.find(b => Math.abs(b.start - sMins) <= 15)?.num || (allTimes.indexOf(timeStr) + 1),
+                    lesson_number: parsedBells.find(b => Math.abs(b.start - sMins) <= 18)?.num || (allTimes.indexOf(timeStr) + 1),
                     day_number: dNum,
                     class_unit_name: parsed.className,
                     group_name: parsed.className,
@@ -251,20 +264,69 @@
             .lesson-separator{border-top:1px dashed #ccc;margin:3px 0;width:100%}.cell-time{font-weight:700;white-space:nowrap}
             @media print{.btn-print,h1{display:none!important}.header{margin-bottom:8px!important}.header::after{content:"📅 Расписание: " attr(data-teacher);font-size:20px;font-weight:700;display:block;text-align:center}}
         </style></head><body class="${density}">
-            <div class="header" data-teacher="${teacherName}"><h1>📅 Расписание: ${teacherName}</h1><button class="btn-print" onclick="window.print()">🖨️ Напечатать</button></div>
+            <div class="header" data-teacher="${teacherName}"><h1>📅 Расписание: ${teacherName}</h1><button id="msh-print-btn" class="btn-print" type="button">🖨️ Напечатать</button></div>
             <table><thead><tr><th class="col-num">№</th><th class="col-time">Время</th>${daysToShow.map(d => `<th>${dayNames[d]}</th>`).join('')}</tr></thead><tbody>${rowsHtml}</tbody></table>
         </body></html>`;
 
-        // Создаем бинарный Blob-объект и генерируем прямой blob-URL
-        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-        const blobUrl = URL.createObjectURL(blob);
+        const attachPrint = (w) => {
+            if (!w) return;
+            const doBind = () => {
+                try {
+                    const btn = w.document?.querySelector('#msh-print-btn') || w.document?.querySelector('.btn-print');
+                    if (btn && !btn._mshBound) {
+                        btn._mshBound = true;
+                        btn.onclick = (e) => {
+                            e.preventDefault();
+                            w.focus();
+                            w.print();
+                        };
+                    }
+                } catch (e) {}
+            };
+            doBind();
+            w.onload = doBind;
+            w.addEventListener?.('load', doBind);
+            try {
+                w.addEventListener?.('keydown', (e) => {
+                    if ((e.ctrlKey || e.metaKey) && (e.key === 'p' || e.key === 'P' || e.key === 'з' || e.key === 'З')) {
+                        e.preventDefault();
+                        w.focus();
+                        w.print();
+                    }
+                });
+            } catch (e) {}
+            setTimeout(doBind, 150);
+            setTimeout(doBind, 400);
+            setTimeout(doBind, 1000);
+        };
 
-        const win = window.open(blobUrl, '_blank');
-        if (win) {
-            // Очищаем URL из памяти браузера через 60 секунд
-            setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+        let win = null;
+        try { win = window.open('', '_blank'); } catch (e) {}
+
+        if (win && win.document) {
+            try {
+                win.document.open();
+                win.document.write(html);
+                win.document.close();
+                win.document.title = `Расписание - ${teacherName}`;
+                attachPrint(win);
+            } catch (e) {
+                const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+                const blobUrl = URL.createObjectURL(blob);
+                win.location.href = blobUrl;
+                attachPrint(win);
+                setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+            }
         } else {
-            alert('Браузер заблокировал открытие вкладки. Пожалуйста, разрешите всплывающие окна в настройках браузера.');
+            const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+            const blobUrl = URL.createObjectURL(blob);
+            const fallbackWin = window.open(blobUrl, '_blank');
+            if (fallbackWin) {
+                attachPrint(fallbackWin);
+                setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+            } else {
+                alert('Браузер заблокировал открытие вкладки. Пожалуйста, разрешите всплывающие окна в настройках браузера.');
+            }
         }
     }
 })();

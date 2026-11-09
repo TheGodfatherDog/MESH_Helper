@@ -9,6 +9,7 @@
  */
 
 window.initSchoolExplorer = function () {
+    const getApiBase = () => (typeof getMeshApiBase === "function" ? getMeshApiBase() : (window.getMeshApiBase ? window.getMeshApiBase() : window.location.origin));
     const TARGET_PATH = '/teacher/study-process/journal/my';
     const NDO_KEYS = ['ндо', 'на дому', 'индив'];
     const DAYS_RU = ["", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
@@ -163,25 +164,26 @@ window.initSchoolExplorer = function () {
     // 2. ЕДИНАЯ АВТОРИЗАЦИЯ И ЗАГРУЗКА СПРАВОЧНИКОВ ШКОЛЫ
     // =========================================================================
     async function ensureAuth() {
-        const s = await chrome.storage.session.get(['currentBearerToken', 'currentProfileId', 'currentAid']);
-        if (!s.currentBearerToken) throw new Error('Сессионный токен не найден. Обновите страницу.');
+        const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
+        let token = auth?.token, profileId = auth?.profileId, aid = auth?.aid;
+        if (!token) throw new Error('Сессионный токен не найден. Обновите страницу.');
 
-        if (state.profileId && s.currentProfileId && String(s.currentProfileId) !== String(state.profileId)) {
+        if (state.profileId && profileId && String(profileId) !== String(state.profileId)) {
             state.schoolId = null; state.isCatalogLoaded = false;
             state.classes = []; state.teachers = []; state.rooms = []; state.buildings = [];
             state.bldMap.clear(); state.teacherMap.clear(); state.roomMap.clear(); state.roomBldMap.clear();
             state.groupCache.clear(); state.myGroupIds.clear();
         }
 
-        state.token = s.currentBearerToken;
-        state.profileId = s.currentProfileId || state.profileId || "";
-        state.aid = resolveCurrentAid(s.currentAid);
+        state.token = token;
+        state.profileId = profileId || state.profileId || "";
+        state.aid = resolveCurrentAid(aid);
 
         if (state.schoolId && state.profileId) return { token: state.token, pid: state.profileId, aid: state.aid };
 
         const ctrl = new AbortController(), tid = setTimeout(() => ctrl.abort(), 6000);
         try {
-            const r = await fetch("https://authedu.mosreg.ru/api/ej/acl/v1/sessions", {
+            const r = await fetch(`${getApiBase()}/api/ej/acl/v1/sessions`, {
                 method: "POST", signal: ctrl.signal,
                 headers: { "accept": "application/json", "content-type": "application/json", "authorization": `Bearer ${state.token}`, "x-mes-subsystem": "teacherweb", "x-mes-hostid": "9", "x-mes-roleid": "9" },
                 body: JSON.stringify({ auth_token: state.token })
@@ -199,13 +201,15 @@ window.initSchoolExplorer = function () {
 
     async function apiGet(url, sub = 'teacherweb', extSignal = null, timeoutMs = 7000) {
         await ensureAuth();
+        const apiBase = getApiBase();
+        const resolvedUrl = url.startsWith('http') ? url.replace('${getApiBase()}', apiBase) : `${apiBase}${url.startsWith('/') ? '' : '/'}${url}`;
         const ctrl = new AbortController(), tid = setTimeout(() => ctrl.abort(), timeoutMs);
         if (extSignal) {
             if (extSignal.aborted) { clearTimeout(tid); throw new DOMException('Aborted', 'AbortError'); }
             extSignal.addEventListener('abort', () => ctrl.abort(), { once: true });
         }
         try {
-            const r = await fetch(url, {
+            const r = await fetch(resolvedUrl, {
                 headers: { "authorization": `Bearer ${state.token}`, "profile-id": String(state.profileId), "x-mes-subsystem": sub, "x-mes-hostid": "9", "x-mes-roleid": "9", "aid": state.aid, "accept": "application/json" },
                 signal: ctrl.signal
             });
@@ -228,7 +232,7 @@ window.initSchoolExplorer = function () {
 
         try {
             const bStore = await new Promise(r => chrome.storage.local.get(['activeTeacher', 'profiles', 'globalBellSchedule'], r));
-            const act = bStore?.activeTeacher;
+            const act = (typeof getMeshActiveTeacher === 'function' ? getMeshActiveTeacher(bStore) : bStore?.activeTeacher);
             const bText = (act && bStore?.profiles?.[act]?.bellSchedule) || bStore?.globalBellSchedule || DEFAULT_BELLS;
             state.parsedBells = bText.split('\n').map((l, i) => {
                 const m = l.match(/(?:(\d+)\s*урок\s*)?(\d{1,2}[:.]\d{2})\s*-\s*(\d{1,2}[:.]\d{2})/i);
@@ -237,11 +241,11 @@ window.initSchoolExplorer = function () {
 
             const sq = state.schoolId ? `&school_id=${state.schoolId}` : '';
             const [rList, bList, cList, tPage1, myProf] = await Promise.all([
-                apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/rooms?per_page=300${sq}`, 'teacherweb'),
-                apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/buildings?per_page=100${sq}`, 'teacherweb'),
-                apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/class_units?per_page=300${sq}`, 'teacherweb'),
-                apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=1${sq}`, 'teacherweb'),
-                state.profileId ? apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/teacher_profiles/${state.profileId}?with_assigned_groups=true&with_replacement_groups=true`, 'teacherweb') : null
+                apiGet(`${getApiBase()}/api/ej/core/teacher/v1/rooms?per_page=300${sq}`, 'teacherweb'),
+                apiGet(`${getApiBase()}/api/ej/core/teacher/v1/buildings?per_page=100${sq}`, 'teacherweb'),
+                apiGet(`${getApiBase()}/api/ej/core/teacher/v1/class_units?per_page=300${sq}`, 'teacherweb'),
+                apiGet(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=1${sq}`, 'teacherweb'),
+                state.profileId ? apiGet(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles/${state.profileId}?with_assigned_groups=true&with_replacement_groups=true`, 'teacherweb') : null
             ]);
 
             state.myGroupIds = new Set([...(myProf?.assigned_group_ids || []), ...(myProf?.replacement_group_ids || [])].map(Number));
@@ -250,8 +254,16 @@ window.initSchoolExplorer = function () {
             state.bldMap.clear(); state.buildings.forEach(b => state.bldMap.set(b.id, b.name));
             state.roomMap.clear(); state.roomBldMap.clear();
             state.rooms.forEach(r => {
-                state.roomMap.set(r.id, r.name);
-                if (r.building_id && state.bldMap.has(r.building_id)) state.roomBldMap.set(r.id, state.bldMap.get(r.building_id));
+                const rNum = (r.number !== undefined && r.number !== null && String(r.number).trim()) ? String(r.number).trim() : '';
+                const rName = (r.name && String(r.name).trim()) ? String(r.name).trim() : '';
+                const display = rNum || rName || '—';
+                state.roomMap.set(r.id, display);
+                state.roomMap.set(String(r.id), display);
+                if (r.building_id && state.bldMap.has(r.building_id)) {
+                    const bld = state.bldMap.get(r.building_id);
+                    state.roomBldMap.set(r.id, bld);
+                    state.roomBldMap.set(String(r.id), bld);
+                }
             });
 
             const rawTeachers = [];
@@ -262,7 +274,7 @@ window.initSchoolExplorer = function () {
             };
             if (pushPage(tPage1) === 100) {
                 for (let page = 2; page <= 10; page++) {
-                    const res = await apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=${page}${sq}`, 'teacherweb');
+                    const res = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=${page}${sq}`, 'teacherweb');
                     if (pushPage(res) < 100) break;
                 }
             }
@@ -425,7 +437,7 @@ window.initSchoolExplorer = function () {
             activeAbort = new AbortController();
             const signal = activeAbort.signal;
 
-            const live = await apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/student_profiles/${id}?with_user_info=true&with_attendances_count=true`, 'teacherweb', signal).catch(() => null);
+            const live = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${id}?with_user_info=true&with_attendances_count=true`, 'teacherweb', signal).catch(() => null);
             if (signal.aborted) return;
 
             const mEl = detailsCard.querySelector('#msh-c-mentor'), aEl = detailsCard.querySelector('#msh-c-att'), sEl = detailsCard.querySelector('#msh-c-status');
@@ -483,12 +495,12 @@ window.initSchoolExplorer = function () {
         const { pid, aid } = await ensureAuth();
         onProgress(0, 100, 'Запрос классов...');
 
-        const prof = await apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/teacher_profiles/${pid}?with_assigned_groups=true&with_replacement_groups=true`, 'teacherweb');
+        const prof = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles/${pid}?with_assigned_groups=true&with_replacement_groups=true`, 'teacherweb');
         const groupIds = prof?.assigned_group_ids || [];
         if (!groupIds.length) throw new Error('Классы не найдены.');
 
         onProgress(5, 100, 'Консолидация групп...');
-        let groupsData = await apiGet(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/groups?page=1&academic_year_id=${aid}&group_ids=${groupIds.join(',')}&with_periods_schedule_id=true&per_page=300`, 'journalw');
+        let groupsData = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/groups?page=1&academic_year_id=${aid}&group_ids=${groupIds.join(',')}&with_periods_schedule_id=true&per_page=300`, 'journalw');
         if (!Array.isArray(groupsData)) groupsData = groupsData?.groups || [];
 
         const classMap = new Map();
@@ -520,7 +532,7 @@ window.initSchoolExplorer = function () {
                     onProgress(i + (sIdx / ids.length), uniqueClasses.length, `${cls}: ученик ${sIdx + 1}/${ids.length}`);
 
                     for (let attempt = 0; attempt < 2; attempt++) {
-                        const raw = await apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/student_profiles/${sid}?with_user_info=true&with_attendances_count=true`, 'teacherweb');
+                        const raw = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${sid}?with_user_info=true&with_attendances_count=true`, 'teacherweb');
                         if (raw) { consecErrors = 0; return parseStudent(raw, cls); }
                         consecErrors++;
                         await sleep(800);
@@ -646,7 +658,7 @@ window.initSchoolExplorer = function () {
         let items = [];
         for (const offset of [0, -1, -2, 1]) {
             const w = getWeekRange(new Date(), offset);
-            const raw = await apiGet(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&class_unit_id=${clsObj.id}&from=${w.from}&to=${w.to}&original=true&per_page=400`, 'journalw', signal);
+            const raw = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&class_unit_id=${clsObj.id}&from=${w.from}&to=${w.to}&original=true&per_page=400`, 'journalw', signal);
             items = Array.isArray(raw) ? raw : (raw?.schedule_items || []);
             if (items.length) break;
         }
@@ -655,7 +667,7 @@ window.initSchoolExplorer = function () {
 
         const sIds = new Set(), ownIds = new Set();
         for (let i = 0; i < gIds.length; i += 50) {
-            const raw = await apiGet(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/groups?group_ids=${gIds.slice(i, i + 50).join(',')}&academic_year_id=${state.aid}&per_page=100`, 'journalw', signal);
+            const raw = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${gIds.slice(i, i + 50).join(',')}&academic_year_id=${state.aid}&per_page=100`, 'journalw', signal);
             (Array.isArray(raw) ? raw : (raw?.groups || [])).forEach(g => {
                 const isMine = state.myGroupIds.has(Number(g.id));
                 (g.student_ids || []).forEach(id => {
@@ -670,7 +682,7 @@ window.initSchoolExplorer = function () {
 
         const namesMap = new Map();
         for (let i = 0; i < idsArr.length; i += 60) {
-            const raw = await apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${idsArr.slice(i, i + 60).join(',')}`, 'teacherweb', signal);
+            const raw = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${idsArr.slice(i, i + 60).join(',')}`, 'teacherweb', signal);
             if (Array.isArray(raw)) raw.forEach(it => it?.id && namesMap.set(Number(it.id), (it.full_name || it.name || '').trim()));
         }
 
@@ -877,7 +889,7 @@ window.initSchoolExplorer = function () {
 
             detailsEl.innerHTML = `<div style="padding:40px;text-align:center;color:#2e7d32;font-weight:600;"><div class="mshhlpr-loader-icon">⏳</div><div>Загрузка карточки: ${st.fio}...</div></div>`;
 
-            const live = await apiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/student_profiles/${st.id}?with_user_info=true&with_attendances_count=true`, 'teacherweb', signal).catch(() => null);
+            const live = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${st.id}?with_user_info=true&with_attendances_count=true`, 'teacherweb', signal).catch(() => null);
             if (signal.aborted) return;
 
             const u = live?.user || live?.person || live || {};
@@ -916,7 +928,15 @@ window.initSchoolExplorer = function () {
     // =========================================================================
     const viewOpts = { shortClasses: false, hideNdo: false, showBuilding: false };
 
-    const cleanRoom = s => !s ? '—' : (String(s).replace(/^(каб\.?|кабинет)\s*/i, '').trim().match(/^(\d+[\wа-яА-ЯёЁ-]*)\b/)?.[1] || String(s).trim());
+    const cleanRoom = s => {
+        if (!s) return '—';
+        const str = String(s).trim();
+        if (!str || str === '—') return '—';
+        const stripped = str.replace(/^(каб\.?|кабинет)\s*/i, '').trim();
+        const numMatch = stripped.match(/^(\d+[\wа-яА-ЯёЁ-]*)\b/);
+        if (numMatch && numMatch[1]) return numMatch[1];
+        return stripped || str;
+    };
     const formatFioShort = fio => {
         if (!fio || fio === '—') return '—';
         const p = fio.trim().split(/\s+/);
@@ -934,7 +954,7 @@ window.initSchoolExplorer = function () {
     async function resolveGroups(gIds) {
         const miss = gIds.filter(id => id && !state.groupCache.has(id));
         for (let i = 0; i < miss.length; i += 50) {
-            const data = await apiGet(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/groups?group_ids=${miss.slice(i, i + 50).join(',')}&academic_year_id=${state.aid}&per_page=100`, 'journalw');
+            const data = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${miss.slice(i, i + 50).join(',')}&academic_year_id=${state.aid}&per_page=100`, 'journalw');
             (Array.isArray(data) ? data : (data?.groups || [])).forEach(g => {
                 state.groupCache.set(g.id, { fullName: (g.name || g.class_unit_name || `Группа ${g.id}`).trim(), subjectName: g.subject_name || '—' });
             });
@@ -1243,7 +1263,7 @@ window.initSchoolExplorer = function () {
 
             try {
                 const qParam = isClasses ? `class_unit_id=${selId}` : `teacher_id=${selId}`;
-                const raw = await apiGet(`https://authedu.mosreg.ru/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&${qParam}&from=${state.selectedWeek.from}&to=${state.selectedWeek.to}&with_lesson_info=true&with_rooms_info=true&page=1&per_page=400&original=true`, 'journalw', signal, 5000);
+                const raw = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&${qParam}&from=${state.selectedWeek.from}&to=${state.selectedWeek.to}&with_lesson_info=true&with_rooms_info=true&page=1&per_page=400&original=true`, 'journalw', signal, 5000);
                 if (signal.aborted) return;
                 currLessons = Array.isArray(raw) ? raw : (raw?.schedule_items || []);
 
@@ -1304,7 +1324,7 @@ window.initSchoolExplorer = function () {
         const dTo = new Date(dFrom); dTo.setDate(dFrom.getDate() + 13);
         const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-        const schUrl = `https://authedu.mosreg.ru/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&class_unit_id=${cid}&from=${fmt(dFrom)}&to=${fmt(dTo)}&original=true&per_page=300`;
+        const schUrl = `${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&class_unit_id=${cid}&from=${fmt(dFrom)}&to=${fmt(dTo)}&original=true&per_page=300`;
         const schRaw = await marksApiGet(schUrl, 'journalw', signal);
         const schList = Array.isArray(schRaw) ? schRaw : (schRaw?.schedule_items || []);
 
@@ -1322,7 +1342,7 @@ window.initSchoolExplorer = function () {
         for (let i = 0; i < allGroupIds.length; i += 50) {
             if (signal?.aborted) return null;
             const chunk = allGroupIds.slice(i, i + 50);
-            const gUrl = `https://authedu.mosreg.ru/api/ej/plan/teacher/v1/groups?group_ids=${chunk.join(',')}&academic_year_id=${state.aid}&per_page=100`;
+            const gUrl = `${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${chunk.join(',')}&academic_year_id=${state.aid}&per_page=100`;
             const gRaw = await marksApiGet(gUrl, 'journalw', signal);
             const gList = Array.isArray(gRaw) ? gRaw : (gRaw?.groups || []);
             gList.forEach(g => {
@@ -1337,7 +1357,7 @@ window.initSchoolExplorer = function () {
         for (let i = 0; i < sIdArr.length; i += 60) {
             if (signal?.aborted) return null;
             const chunk = sIdArr.slice(i, i + 60);
-            const nRes = await marksApiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${chunk.join(',')}`, 'teacherweb', signal).catch(() => []);
+            const nRes = await marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${chunk.join(',')}`, 'teacherweb', signal).catch(() => []);
             (Array.isArray(nRes) ? nRes : []).forEach(p => {
                 pupilsMap[p.id || p.profile_id] = p.full_name || `${p.last_name} ${p.first_name}`;
             });
@@ -1352,7 +1372,7 @@ window.initSchoolExplorer = function () {
         let page = 1;
         while (true) {
             if (signal?.aborted) return null;
-            const mUrl = `https://authedu.mosreg.ru/api/ej/core/teacher/v1/marks?group_ids=${allGroupIds.join(',')}&per_page=1000&page=${page}`;
+            const mUrl = `${getApiBase()}/api/ej/core/teacher/v1/marks?group_ids=${allGroupIds.join(',')}&per_page=1000&page=${page}`;
             const mRaw = await marksApiGet(mUrl, 'journalw', signal);
             if (!Array.isArray(mRaw) || mRaw.length === 0) break;
             allClassMarks = allClassMarks.concat(mRaw.filter(m => !m.deleted_by));
@@ -2019,7 +2039,7 @@ window.initSchoolExplorer = function () {
 
                 let live = state.studentProfileCache.get(st.id);
                 if (!live) {
-                    live = await marksApiGet(`https://authedu.mosreg.ru/api/ej/core/teacher/v1/student_profiles/${st.id}?with_user_info=true&with_attendances_count=true`, 'teacherweb').catch(() => null);
+                    live = await marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${st.id}?with_user_info=true&with_attendances_count=true`, 'teacherweb').catch(() => null);
                     if (live) state.studentProfileCache.set(st.id, live);
                 }
 
