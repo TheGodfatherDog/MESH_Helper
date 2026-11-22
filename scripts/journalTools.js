@@ -13,8 +13,24 @@ window.initJournalTools = function () {
 
     const TEST_BIRTHDAY_DATE = null;
     let lastGroupId = null;
-    let classCache = { groupId: null, classUnitId: null, className: "", profiles: [], absentIds: [], isLoaded: false, isLoading: false, classLevelId: null };
+    let classCache = { groupId: null, classUnitId: null, className: "", mentorName: "", profiles: [], absentIds: [], isLoaded: false, isLoading: false, classLevelId: null };
     let rouletteState = { participants: [], excluded: [], currentRotation: 0, isSpinning: false };
+    let schoolCatalogCache = {
+        profileId: null,
+        schoolId: null,
+        isLoaded: false,
+        isLoading: false,
+        failCount: 0,
+        disabled: false,
+        promise: null,
+        classMap: new Map(),
+        classCodeMap: new Map(),
+        classNameMap: new Map(),
+        teacherMap: new Map()
+    };
+    const mentorLoading = new Set();
+    const mentorResolved = new Map();
+    const mentorFailCounts = new Map();
     
     let valCfg = null, valCfgLoading = false; 
     let valState = { mode: null, running: false, abort: false, sig: "" };
@@ -165,7 +181,7 @@ window.initJournalTools = function () {
     async function ensureClassLoaded(groupId) {
         if (!groupId || (classCache.groupId === groupId && (classCache.isLoaded || classCache.isLoading))) return;
         
-        classCache = { groupId, classUnitId: null, className: "", profiles: [], absentIds: [], isLoaded: false, isLoading: true, classLevelId: null };
+        classCache = { groupId, classUnitId: null, className: "", mentorName: (classCache.groupId === groupId ? classCache.mentorName : ""), profiles: [], absentIds: [], isLoaded: false, isLoading: true, classLevelId: null };
         try {
             const h = await getHeaders();
             const d = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
@@ -231,6 +247,11 @@ window.initJournalTools = function () {
             classCache.classLevelId = lvl;
             if (lvl) {
                 await fetchTodayAttendances(groupId);
+            }
+            if (!classCache.mentorName && (classCache.classUnitId || classCache.className)) {
+                getMentorByClass(classCache.classUnitId, classCache.className, h).then(m => {
+                    if (m && m !== 'Не назначен') classCache.mentorName = m;
+                }).catch(() => {});
             }
             classCache.isLoaded = true;
         } catch (e) { 
@@ -505,6 +526,323 @@ window.initJournalTools = function () {
     }
 
     // --- 2. КЛАССНЫЙ РУКОВОДИТЕЛЬ ---
+    function extractMentorName(obj) {
+        if (!obj) return null;
+        if (typeof obj === 'string') {
+            const s = obj.trim();
+            return (s && s !== 'Не назначен' && s !== '—') ? s : null;
+        }
+        const u = obj.user || obj.person || obj;
+        const fn = u.full_name || u.name || ([u.last_name, u.first_name, u.middle_name].filter(Boolean).join(' ').trim());
+        return (fn && fn !== 'Не назначен' && fn !== '—') ? fn : null;
+    }
+
+    function findMentorInList(list) {
+        if (!list) return null;
+        const arr = Array.isArray(list) ? list : [list];
+        for (let i = 0; i < arr.length; i++) {
+            const name = extractMentorName(arr[i]);
+            if (name) return name;
+        }
+        return null;
+    }
+
+    function getClassCode(s) {
+        if (!s) return '';
+        const m = String(s).match(/(\d{1,2})\s*(?:(?:-?й|-?ый|-?ой|-?ий)?\s*класс\s*)?[-_\s/]*([а-яёa-z])/i);
+        return m ? (m[1] + m[2].toLowerCase()) : String(s).trim().toLowerCase().replace(/[^0-9а-яёa-z]/gi, '');
+    }
+
+    async function loadSchoolClassesCatalog(h) {
+        const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
+        const token = auth?.token;
+        const profileId = auth?.profileId;
+
+        if (schoolCatalogCache.profileId && profileId && String(profileId) !== String(schoolCatalogCache.profileId)) {
+            schoolCatalogCache.schoolId = null;
+            schoolCatalogCache.isLoaded = false;
+            schoolCatalogCache.isLoading = false;
+            schoolCatalogCache.failCount = 0;
+            schoolCatalogCache.disabled = false;
+            schoolCatalogCache.promise = null;
+            schoolCatalogCache.classMap.clear();
+            schoolCatalogCache.classCodeMap.clear();
+            schoolCatalogCache.classNameMap.clear();
+            schoolCatalogCache.teacherMap.clear();
+            mentorResolved.clear();
+            mentorFailCounts.clear();
+        }
+        if (profileId) schoolCatalogCache.profileId = profileId;
+
+        if (schoolCatalogCache.disabled) return schoolCatalogCache;
+        if (schoolCatalogCache.isLoaded) return schoolCatalogCache;
+        if (schoolCatalogCache.isLoading && schoolCatalogCache.promise) {
+            return schoolCatalogCache.promise;
+        }
+
+        schoolCatalogCache.isLoading = true;
+        schoolCatalogCache.promise = (async () => {
+            try {
+                // 1. Проверяем локальные сохранённые базы в chrome.storage.local
+                try {
+                    const storages = await new Promise(r => chrome.storage.local.get(null, r));
+                    for (const [k, val] of Object.entries(storages || {})) {
+                        if (k.startsWith('mesh_all_pupils_data_') && val && typeof val === 'object') {
+                            for (const [cls, arr] of Object.entries(val)) {
+                                if (Array.isArray(arr) && arr.length) {
+                                    const m = arr.find(s => s.mentorName && !/не назначен|^—$/i.test(s.mentorName))?.mentorName;
+                                    if (m) {
+                                        const code = getClassCode(cls);
+                                        const clean = String(cls).trim().toLowerCase().replace(/[^0-9а-яёa-z]/gi, '');
+                                        if (code) schoolCatalogCache.classCodeMap.set(code, m);
+                                        if (clean) schoolCatalogCache.classNameMap.set(clean, m);
+                                        schoolCatalogCache.classNameMap.set(String(cls).trim().toLowerCase(), m);
+                                    }
+                                }
+                            }
+                        } else if (k.startsWith('mesh_students_data_') && Array.isArray(val)) {
+                            val.forEach(s => {
+                                const cls = s["Класс"] || s.cleanCls;
+                                const m = s["Кл. рук"] || s.mentorName;
+                                if (cls && m && !/не назначен|^—$/i.test(m)) {
+                                    const code = getClassCode(cls);
+                                    const clean = String(cls).trim().toLowerCase().replace(/[^0-9а-яёa-z]/gi, '');
+                                    if (code) schoolCatalogCache.classCodeMap.set(code, m);
+                                    if (clean) schoolCatalogCache.classNameMap.set(clean, m);
+                                }
+                            });
+                        }
+                    }
+                } catch (e) {}
+
+                if (!token) return schoolCatalogCache;
+
+                // 2. Получаем schoolId через /api/ej/acl/v1/sessions (в точности как в schoolExplorer.js)
+                let schoolId = schoolCatalogCache.schoolId;
+                if (!schoolId) {
+                    try {
+                        const ctrl = new AbortController(), tid = setTimeout(() => ctrl.abort(), 6000);
+                        const r = await fetch(`${getApiBase()}/api/ej/acl/v1/sessions`, {
+                            method: "POST",
+                            signal: ctrl.signal,
+                            headers: {
+                                "accept": "application/json",
+                                "content-type": "application/json",
+                                "authorization": `Bearer ${token}`,
+                                "x-mes-subsystem": "teacherweb",
+                                "x-mes-hostid": "9",
+                                "x-mes-roleid": "9"
+                            },
+                            body: JSON.stringify({ auth_token: token })
+                        });
+                        clearTimeout(tid);
+                        if (r.ok) {
+                            const d = await r.json();
+                            const t = d.profiles?.find(p => p.type === 'teacher' || p.profile_type === 'teacher') || d.profiles?.[0];
+                            schoolId = t?.school_id || t?.organization_id || d.school_id || null;
+                            schoolCatalogCache.schoolId = schoolId;
+                            if (!schoolCatalogCache.profileId && t?.id) schoolCatalogCache.profileId = t.id;
+                        } else {
+                            schoolCatalogCache.failCount++;
+                        }
+                    } catch (e) {
+                        schoolCatalogCache.failCount++;
+                        console.warn('[МЭШ][journalTools] Ошибка сессии при определении школы:', e);
+                    }
+                }
+
+                if (schoolCatalogCache.failCount >= 2) {
+                    schoolCatalogCache.disabled = true;
+                    schoolCatalogCache.isLoaded = true;
+                    return schoolCatalogCache;
+                }
+
+                const sq = schoolId ? `&school_id=${schoolId}` : '';
+                const authHeaders = h || await getHeaders();
+                const reqHeaders = {
+                    ...authHeaders,
+                    "x-mes-subsystem": "teacherweb",
+                    "accept": "application/json"
+                };
+
+                // 3. Запрос первой страницы классов и учителей
+                let cPage1 = null, tPage1 = null;
+                try {
+                    const [cPage1Res, tPage1Res] = await Promise.all([
+                        fetch(`${getApiBase()}/api/ej/core/teacher/v1/class_units?per_page=100&page=1${sq}`, { headers: reqHeaders }),
+                        fetch(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=1${sq}`, { headers: reqHeaders })
+                    ]);
+                    if (cPage1Res && cPage1Res.ok) {
+                        cPage1 = await cPage1Res.json();
+                    } else {
+                        schoolCatalogCache.failCount++;
+                    }
+                    if (tPage1Res && tPage1Res.ok) {
+                        tPage1 = await tPage1Res.json();
+                    } else {
+                        schoolCatalogCache.failCount++;
+                    }
+                } catch (e) {
+                    schoolCatalogCache.failCount++;
+                }
+
+                if (schoolCatalogCache.failCount >= 2) {
+                    schoolCatalogCache.disabled = true;
+                    schoolCatalogCache.isLoaded = true;
+                    return schoolCatalogCache;
+                }
+
+                // 4. Пагинация учителей (страницы 2..10)
+                const rawTeachers = [];
+                const pushTeachers = res => {
+                    const list = Array.isArray(res) ? res : (res?.teacher_profiles || res?.data || []);
+                    rawTeachers.push(...list);
+                    return list.length;
+                };
+                if (pushTeachers(tPage1) === 100) {
+                    for (let page = 2; page <= 10; page++) {
+                        try {
+                            const r = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=${page}${sq}`, { headers: reqHeaders });
+                            if (!r.ok) break;
+                            const res = await r.json();
+                            if (pushTeachers(res) < 100) break;
+                        } catch { break; }
+                    }
+                }
+
+                rawTeachers.forEach(t => {
+                    const u = t.user || t.person || t;
+                    const fio = `${u.last_name || ''} ${u.first_name || ''} ${u.middle_name || ''}`.trim() || u.full_name || u.name;
+                    if (fio) {
+                        schoolCatalogCache.teacherMap.set(String(t.id), fio);
+                        schoolCatalogCache.teacherMap.set(Number(t.id), fio);
+                    }
+                });
+
+                // 5. Пагинация классов (страницы 2..15)
+                const rawClasses = [];
+                const seenClassIds = new Set();
+                const pushClasses = res => {
+                    const list = Array.isArray(res) ? res : (res?.class_units || res?.data || []);
+                    list.forEach(c => {
+                        if (c && c.id && !seenClassIds.has(c.id)) {
+                            seenClassIds.add(c.id);
+                            rawClasses.push(c);
+                        }
+                    });
+                    return list.length;
+                };
+                if (pushClasses(cPage1) === 100) {
+                    for (let page = 2; page <= 15; page++) {
+                        try {
+                            const r = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/class_units?per_page=100&page=${page}${sq}`, { headers: reqHeaders });
+                            if (!r.ok) break;
+                            const res = await r.json();
+                            if (pushClasses(res) < 100) break;
+                        } catch { break; }
+                    }
+                }
+
+                // 6. Сопоставление классов и классных руководителей
+                rawClasses.forEach(c => {
+                    const mentorId = c.mentor_ids?.[0] || c.mentor_id;
+                    const mentorName = schoolCatalogCache.teacherMap.get(String(mentorId)) ||
+                                       schoolCatalogCache.teacherMap.get(Number(mentorId)) ||
+                                       'Не назначен';
+
+                    if (c.id) {
+                        schoolCatalogCache.classMap.set(String(c.id), mentorName);
+                        schoolCatalogCache.classMap.set(Number(c.id), mentorName);
+                    }
+                    const rawName = (c.name || c.unit_name || '').trim();
+                    if (rawName) {
+                        schoolCatalogCache.classNameMap.set(rawName.toLowerCase(), mentorName);
+                        const code = getClassCode(rawName);
+                        if (code) schoolCatalogCache.classCodeMap.set(code, mentorName);
+                        const clean = rawName.toLowerCase().replace(/[^0-9а-яёa-z]/gi, '');
+                        if (clean) schoolCatalogCache.classNameMap.set(clean, mentorName);
+                    }
+                });
+
+                schoolCatalogCache.isLoaded = true;
+            } catch (err) {
+                schoolCatalogCache.failCount++;
+                console.warn('[МЭШ][journalTools] Ошибка формирования каталога классов:', err);
+            } finally {
+                schoolCatalogCache.isLoading = false;
+                if (schoolCatalogCache.failCount >= 2) {
+                    schoolCatalogCache.disabled = true;
+                    schoolCatalogCache.isLoaded = true;
+                }
+            }
+            return schoolCatalogCache;
+        })();
+
+        return schoolCatalogCache.promise;
+    }
+
+    async function getMentorByClass(classUnitId, className, h) {
+        const findInCache = () => {
+            if (classUnitId) {
+                const m = schoolCatalogCache.classMap.get(String(classUnitId)) || schoolCatalogCache.classMap.get(Number(classUnitId));
+                if (m && m !== 'Не назначен') return m;
+            }
+            const code = className ? getClassCode(className) : '';
+            if (code && schoolCatalogCache.classCodeMap.has(code)) {
+                const m = schoolCatalogCache.classCodeMap.get(code);
+                if (m && m !== 'Не назначен') return m;
+            }
+            const clean = className ? String(className).trim().toLowerCase().replace(/[^0-9а-яёa-z]/gi, '') : '';
+            if (clean && schoolCatalogCache.classNameMap.has(clean)) {
+                const m = schoolCatalogCache.classNameMap.get(clean);
+                if (m && m !== 'Не назначен') return m;
+            }
+            if (className) {
+                const m = schoolCatalogCache.classNameMap.get(String(className).trim().toLowerCase());
+                if (m && m !== 'Не назначен') return m;
+            }
+            return null;
+        };
+
+        let found = findInCache();
+        if (found) return found;
+
+        if (schoolCatalogCache.disabled) return 'Не назначен';
+
+        await loadSchoolClassesCatalog(h);
+        return findInCache() || 'Не назначен';
+    }
+
+    async function fallbackOldGetMentor(groupData, h) {
+        if (!groupData) return "Не назначен";
+        const studentIds = groupData.student_ids || [];
+        for (let i = 0; i < Math.min(studentIds.length, 3); i++) {
+            const sid = studentIds[i];
+            if (!sid) continue;
+            try {
+                const authHeaders = h || await getHeaders();
+                const profRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${sid}?with_user_info=true`, { 
+                    headers: { ...authHeaders, "x-mes-subsystem": "teacherweb" } 
+                });
+                if (profRes.ok) {
+                    const prof = await profRes.json();
+                    const found = findMentorInList(prof.mentors) ||
+                                 findMentorInList(prof.class_unit?.mentors) ||
+                                 findMentorInList(prof.class_unit?.curators) ||
+                                 findMentorInList(prof.curators) ||
+                                 findMentorInList(prof.mentor) ||
+                                 findMentorInList(prof.class_unit?.mentor) ||
+                                 extractMentorName(prof.class_unit?.mentor_name) ||
+                                 prof.mentors?.[0]?.name;
+                    if (found && found !== "Не назначен" && found !== "—") {
+                        return found;
+                    }
+                }
+            } catch (e) {}
+        }
+        return "Не назначен";
+    }
+
     async function getMentor(container, groupId, autoFit) {
         let el = document.getElementById('mshhlpr-mentor-content');
         if (!document.getElementById('mshhlpr-mentor-widget')) {
@@ -514,28 +852,95 @@ window.initJournalTools = function () {
             el.innerHTML = '<span style="color:#666;font-style:italic">Загрузка...</span>';
         }
 
-        if (lastGroupId === groupId || !groupId || !el) return;
+        if (!groupId || !el) return;
+
+        // Защита от спама: если группа уже в процессе загрузки прямо сейчас — не дублируем вызовы
+        if (mentorLoading.has(groupId)) return;
+
+        // Если для этой группы классрук уже был определен (или отработал fallback)
+        if (lastGroupId === groupId && mentorResolved.has(groupId)) {
+            const cachedName = mentorResolved.get(groupId);
+            const nameEl = el.querySelector('#mshhlpr-mentor-name');
+            if (!nameEl && el.innerHTML.includes('Загрузка...')) {
+                const cName = classCache.className || "?";
+                el.innerHTML = `<div style="font-size:10px;color:#2e7d32;font-weight:700;margin-bottom:4px">Класс ${cName}</div><span id="mshhlpr-mentor-name" style="font-size:13px;font-weight:700;color:#333" title="${cachedName}">${cachedName}</span>`;
+            }
+            return;
+        }
+
+        mentorLoading.add(groupId);
+        let groupData = null;
+        let className = "?";
+        let unitId = null;
+        let mentorName = null;
+        let h = null;
 
         try {
-            const h = await getHeaders();
-            const groupData = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
+            h = await getHeaders();
+            groupData = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
             
-            let firstStudentId = groupData.student_ids?.[0];
-            let mentorName = "Не назначен";
-            let className = groupData.class_unit_name || "?";
+            unitId = groupData.class_unit_id || groupData.class_unit?.id;
+            className = groupData.class_unit_name || groupData.name || "?";
 
-            if (firstStudentId) {
-                const prof = await (await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${firstStudentId}?with_user_info=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json();
-                mentorName = prof.mentors?.[0]?.name || "Не назначен";
-                className = prof.class_unit?.name || className;
+            // Новый способ через каталог школы: делаем до 2-х запросов/попыток при сбое или отсутствии
+            let currentFails = mentorFailCounts.get(groupId) || 0;
+            let attempts = 0;
+
+            if (currentFails < 2 && !schoolCatalogCache.disabled) {
+                while (attempts < 2) {
+                    attempts++;
+                    try {
+                        mentorName = await getMentorByClass(unitId, className, h);
+                        if (mentorName && mentorName !== "Не назначен" && mentorName !== "—") {
+                            break;
+                        }
+                    } catch (err) {
+                        console.warn(`[МЭШ][journalTools] Ошибка запроса каталога (попытка ${attempts}):`, err);
+                    }
+                    if (!mentorName || mentorName === "Не назначен" || mentorName === "—") {
+                        currentFails++;
+                        mentorFailCounts.set(groupId, currentFails);
+                        if (attempts < 2 && currentFails < 2) {
+                            await sleep(250);
+                        }
+                    }
+                }
             }
+
+            // После 2-х неудачных запросов нового метода — fallback на старый вариант!
+            if (!mentorName || mentorName === "Не назначен" || mentorName === "—") {
+                console.log('[МЭШ][journalTools] Классрук не найден через каталог (после 2 запросов/сбоя), переключение на старый вариант.');
+                mentorName = await fallbackOldGetMentor(groupData, h);
+            }
+
+            if (!mentorName || mentorName === "—") mentorName = "Не назначен";
+
+            if (mentorName && mentorName !== "Не назначен") {
+                classCache.mentorName = mentorName;
+            }
+            if (unitId) classCache.classUnitId = unitId;
+            if (className && className !== "?") classCache.className = className;
+
+            mentorResolved.set(groupId, mentorName);
+            lastGroupId = groupId;
 
             el.innerHTML = `<div style="font-size:10px;color:#2e7d32;font-weight:700;margin-bottom:4px">Класс ${className}</div><span id="mshhlpr-mentor-name" style="font-size:13px;font-weight:700;color:#333" title="${mentorName}">${mentorName}</span>`;
             if (document.getElementById('mshhlpr-journal-sidebar')?.classList.contains('mshhlpr-sidebar-expanded')) {
                 requestAnimationFrame(() => autoFit(document.getElementById('mshhlpr-mentor-name')));
             }
-        } catch { 
-            el.innerHTML = '<span style="color:#777">Ошибка загрузки</span>'; 
+        } catch (e) {
+            console.warn('[МЭШ][journalTools] Сбой при получении данных классрука:', e);
+            // При общем сбое также пытаемся выполнить старый fallback
+            try {
+                mentorName = await fallbackOldGetMentor(groupData, h);
+            } catch (errOld) {}
+            if (!mentorName) mentorName = "Не назначен";
+            mentorResolved.set(groupId, mentorName);
+            lastGroupId = groupId;
+
+            el.innerHTML = `<div style="font-size:10px;color:#2e7d32;font-weight:700;margin-bottom:4px">Класс ${className}</div><span id="mshhlpr-mentor-name" style="font-size:13px;font-weight:700;color:#333" title="${mentorName}">${mentorName}</span>`;
+        } finally {
+            mentorLoading.delete(groupId);
         }
     }
 
@@ -1414,6 +1819,108 @@ window.initJournalTools = function () {
         window.__studentCardBind = true;
     }
 
+    async function resolveStudentMentor(raw, studentId, groupId, h) {
+        let unitId = raw?.class_unit?.id || raw?.class_unit_id;
+        let unitName = raw?.class_unit?.name || raw?.class_unit_name;
+
+        if (!unitId && classCache.classUnitId) unitId = classCache.classUnitId;
+        if (!unitName && classCache.className) unitName = classCache.className;
+
+        if (!unitId || !unitName) {
+            try {
+                if (groupId) {
+                    const authHeaders = h || await getHeaders();
+                    const groupData = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...authHeaders, "x-mes-subsystem": "journalw" } })).json();
+                    if (!unitId) unitId = groupData.class_unit_id || groupData.class_unit?.id;
+                    if (!unitName) unitName = groupData.class_unit_name || groupData.name;
+                }
+            } catch (e) {}
+        }
+
+        // 1. Если классрук уже определен в открытом журнале:
+        if (classCache.mentorName && !/загрузка|ошибка|не назначен|^—$/i.test(classCache.mentorName)) {
+            return classCache.mentorName;
+        }
+
+        // 2. Определение через справочник классов школы (до 2-х запросов)
+        let mentorName = null;
+        if (!schoolCatalogCache.disabled) {
+            for (let attempt = 1; attempt <= 2; attempt++) {
+                try {
+                    mentorName = await getMentorByClass(unitId, unitName, h);
+                    if (mentorName && mentorName !== 'Не назначен' && mentorName !== '—') {
+                        return mentorName;
+                    }
+                } catch (e) {}
+                if (attempt === 1) await sleep(200);
+            }
+        }
+
+        // 3. Fallback на старый вариант определения классного руководителя после 2-х неудачных запросов:
+        // Прямой поиск в объекте ученика (mentors, curators, class_unit)
+        mentorName = findMentorInList(raw?.mentors) ||
+                     findMentorInList(raw?.class_unit?.mentors) ||
+                     findMentorInList(raw?.class_unit?.curators) ||
+                     findMentorInList(raw?.curators) ||
+                     findMentorInList(raw?.mentor) ||
+                     findMentorInList(raw?.curator) ||
+                     findMentorInList(raw?.class_unit?.mentor) ||
+                     findMentorInList(raw?.class_unit?.curator) ||
+                     findMentorInList(raw?.class_unit?.teachers) ||
+                     extractMentorName(raw?.class_unit?.mentor_name) ||
+                     extractMentorName(raw?.class_unit?.curator_name) ||
+                     extractMentorName(raw?.class_unit?.teacher_name);
+        if (mentorName) return mentorName;
+
+        // Боковая панель журнала (если классрук уже отображается)
+        const sbEl = document.getElementById('mshhlpr-mentor-name');
+        const sbName = (sbEl?.getAttribute('title') || sbEl?.textContent || '').trim();
+        if (sbName && !/загрузка|ошибка|не назначен|^—$/i.test(sbName)) {
+            return sbName;
+        }
+
+        // Старый вариант: повторный запрос профиля ученика
+        if (studentId) {
+            try {
+                const res = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${studentId}?with_user_info=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } });
+                if (res.ok) {
+                    const p = await res.json();
+                    mentorName = findMentorInList(p.mentors) ||
+                                 findMentorInList(p.class_unit?.mentors) ||
+                                 findMentorInList(p.class_unit?.curators) ||
+                                 findMentorInList(p.curators) ||
+                                 findMentorInList(p.mentor) ||
+                                 findMentorInList(p.class_unit?.mentor);
+                    if (mentorName) return mentorName;
+                }
+            } catch {}
+        }
+
+        // 5. Локальные базы учеников школы и своих учеников (chrome.storage.local)
+        try {
+            const storages = await new Promise(r => chrome.storage.local.get(null, r));
+            for (const [k, val] of Object.entries(storages || {})) {
+                if (k.startsWith('mesh_all_pupils_data_') && val && typeof val === 'object') {
+                    for (const arr of Object.values(val)) {
+                        if (Array.isArray(arr)) {
+                            const match = arr.find(s => String(s.id) === String(studentId) || (s["ID System"] && String(s["ID System"]) === String(studentId)));
+                            if (match && match.mentorName && !/не назначен|^—$/i.test(match.mentorName)) {
+                                return match.mentorName;
+                            }
+                        }
+                    }
+                } else if (k.startsWith('mesh_students_data_') && Array.isArray(val)) {
+                    const match = val.find(s => String(s.id) === String(studentId) || (s["ID System"] && String(s["ID System"]) === String(studentId)));
+                    if (match && match["Кл. рук"] && !/не назначен|^—$/i.test(match["Кл. рук"])) {
+                        return match["Кл. рук"];
+                    }
+                }
+            }
+        } catch {}
+
+        return 'Не назначен';
+    }
+
     async function openCustomStudentCard(studentName) {
         const groupId = getGroupId(); if (!groupId) return;
 
@@ -1457,6 +1964,15 @@ window.initJournalTools = function () {
             if (!studentId) throw new Error('Не удалось найти ученика в списке класса.');
 
             const raw = await (await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${studentId}?with_user_info=true&with_attendances_count=true&with_archived_groups=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json();
+            const mentorName = await resolveStudentMentor(raw, studentId, groupId, h);
+            if (mentorName && mentorName !== 'Не назначен') {
+                classCache.mentorName = mentorName;
+                const sbNameEl = document.getElementById('mshhlpr-mentor-name');
+                if (sbNameEl && /загрузка|не назначен|^—$/i.test(sbNameEl.textContent || '')) {
+                    sbNameEl.textContent = mentorName;
+                    sbNameEl.title = mentorName;
+                }
+            }
             
             const source = raw.user || raw.person || raw;
             const fio = source.full_name || raw.user_name || `${source.last_name} ${source.first_name} ${source.middle_name || ''}`.trim();
@@ -1480,8 +1996,8 @@ window.initJournalTools = function () {
                     <div style="font-size: 14px; opacity: 0.8; margin-bottom: 8px;">Карточка ученика</div>
                     <h2 style="margin: 0; font-size: 28px; color: white;">${fio}</h2>
                     <div style="display: flex; gap: 12px; margin-top: 15px; width: 100%; align-items: center; flex-wrap: wrap;">
-                        <span class="mshhlpr-badge mshhlpr-badge-green" style="background: rgba(255,255,255,0.2); color: white; border: none; padding: 8px 14px; font-size: 14px;">🎓 Класс: ${raw.class_unit?.name || '—'}</span>
-                        <span class="mshhlpr-badge mshhlpr-badge-green" style="background: rgba(255,255,255,0.2); color: white; border: none; padding: 8px 14px; font-size: 14px;">👨‍🏫 Кл. рук: ${raw.mentors?.[0]?.name || 'Не назначен'}</span>
+                        <span class="mshhlpr-badge mshhlpr-badge-green" style="background: rgba(255,255,255,0.2); color: white; border: none; padding: 8px 14px; font-size: 14px;">🎓 Класс: ${raw.class_unit?.name || classCache.className || '—'}</span>
+                        <span class="mshhlpr-badge mshhlpr-badge-green" style="background: rgba(255,255,255,0.2); color: white; border: none; padding: 8px 14px; font-size: 14px;">👨‍🏫 Кл. рук: ${mentorName}</span>
                         <a href="${window.location.origin}/teacher/group-management/student-card/${raw.id}" target="_blank" style="margin-left: auto; text-decoration: none;">
                             <button class="mshhlpr-universal-toggle-btn" style="background: white !important; color: #2e7d32 !important; border: none !important; padding: 8px 16px !important; cursor: pointer; font-size: 14px !important;">🔗 Открыть профиль</button>
                         </a>
