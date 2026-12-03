@@ -10,10 +10,10 @@ window.initNoHomework = function () {
         card: '.e6ESIWCvYHQH3lOg',
         cardInner: '.m0Kra9tNIDzJFtd8',
         group: '.cdISCvPwy4Q2oujR > span:first-child, .As5rq3Q894A706VT',
-        badge: '[data-test-component*="Home-badgeStatus"]',
+        badge: '[data-test-id*="Home-badgeStatus"], [data-test-component*="Home-badgeStatus"]',
         badgeErr: 'dDPk8Oap464er0y1', // Красный домик (нет ДЗ)
-        tglNoHw: 'button[data-test-component="LILessonInfoHomeworkOpenAbsencesCalendar"]',
-        btnSave: 'button[data-test-component="LIHomeworkAbsencesSave"]',
+        tglNoHw: 'button[data-test-id="LILessonInfoHomeworkOpenAbsencesCalendar"], button[data-test-component="LILessonInfoHomeworkOpenAbsencesCalendar"]',
+        btnSave: 'button[data-test-id="LIHomeworkAbsencesSave"], button[data-test-component="LIHomeworkAbsencesSave"]',
         btnClose: 'span.sJToZQIgfecRD7tw.dILX7N_ZSccOqnJB.MejH1nphzM2KslHN.BsIFBxR8iN4s_i5t'
     };
 

@@ -35,9 +35,11 @@
             const queue = [];
             let isReady = false;
 
-            const execItem = ({ reqId, code, arg, source }) => {
+            const execItem = ({ reqId, code, arg, count, source }) => {
                 try {
-                    const res = JSON.parse(window.__runPythonTask(code, arg));
+                    const res = count > 1
+                        ? JSON.parse(window.__runPythonTaskBatch(code, arg, count))
+                        : JSON.parse(window.__runPythonTask(code, arg));
                     source.postMessage({ type: 'PY_RESULT', reqId, ...res }, '*');
                 } catch (err) {
                     source.postMessage({ type: 'PY_RESULT', reqId, ok: false, error: err.message || String(err) }, '*');
@@ -50,8 +52,8 @@
                     if (isReady) e.source.postMessage({ type: 'PY_SANDBOX_READY' }, '*');
                     return;
                 }
-                if (e.data.type === 'PY_EXEC') {
-                    const item = { reqId: e.data.reqId, code: e.data.code, arg: e.data.arg, source: e.source };
+                if (e.data.type === 'PY_EXEC' || e.data.type === 'PY_EXEC_BATCH') {
+                    const item = { reqId: e.data.reqId, code: e.data.code, arg: e.data.arg, count: e.data.count || 1, source: e.source };
                     isReady ? execItem(item) : queue.push(item);
                 }
             });
@@ -88,18 +90,83 @@ class _Buffer:
     def reconfigure(self, *a, **kw): pass
     def getvalue(self): return "".join(self.parts)
 
+_compiled_cache = {}
+_module_ns_cache = {}
+
+def _get_code_obj(py_code):
+    obj = _compiled_cache.get(py_code)
+    if obj is None:
+        try:
+            obj = compile(py_code, "task.py", "exec")
+        except Exception:
+            obj = py_code
+        _compiled_cache[py_code] = obj
+    return obj
+
+def _get_module_ns(py_code):
+    ns = _module_ns_cache.get(py_code)
+    if ns is None:
+        ns = {"__name__": "vpr_task", "__file__": "task.py"}
+        exec(_get_code_obj(py_code), ns)
+        _module_ns_cache[py_code] = ns
+    return ns
+
 def run_task_code(py_code, arg_flag):
+    try:
+        ns = _get_module_ns(py_code)
+        if arg_flag == "--meta" and "META" in ns:
+            return json.dumps({"ok": True, "stdout": json.dumps(ns["META"], ensure_ascii=False)}, ensure_ascii=False)
+        if arg_flag == "--generate" and callable(ns.get("generate")):
+            return json.dumps({"ok": True, "stdout": json.dumps(ns["generate"](), ensure_ascii=False)}, ensure_ascii=False)
+    except Exception:
+        pass
     buf, old_out, old_argv = _Buffer(), sys.stdout, list(sys.argv)
     try:
         sys.stdout, sys.argv = buf, ["task.py", arg_flag]
-        exec(py_code, {"__name__": "__main__", "__file__": "task.py"})
+        exec(_get_code_obj(py_code), {"__name__": "__main__", "__file__": "task.py"})
         return json.dumps({"ok": True, "stdout": buf.getvalue().strip()}, ensure_ascii=False)
     except Exception as e:
         return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
     finally:
         sys.stdout, sys.argv = old_out, old_argv
 
+def run_task_batch(py_code, arg_flag, count):
+    items = []
+    ns = None
+    gen_fn = None
+    try:
+        if arg_flag == "--generate":
+            ns = _get_module_ns(py_code)
+            if callable(ns.get("generate")):
+                gen_fn = ns["generate"]
+    except Exception:
+        gen_fn = None
+
+    code_obj = None if gen_fn else _get_code_obj(py_code)
+    for _ in range(int(count)):
+        item = None
+        for _attempt in range(3):
+            try:
+                if gen_fn:
+                    parsed = gen_fn()
+                else:
+                    buf, old_out, old_argv = _Buffer(), sys.stdout, list(sys.argv)
+                    try:
+                        sys.stdout, sys.argv = buf, ["task.py", arg_flag]
+                        exec(code_obj, {"__name__": "__main__", "__file__": "task.py"})
+                        parsed = json.loads(buf.getvalue().strip())
+                    finally:
+                        sys.stdout, sys.argv = old_out, old_argv
+                if parsed and parsed.get("task"):
+                    item = parsed
+                    break
+            except Exception:
+                pass
+        items.append(item)
+    return json.dumps({"ok": True, "items": items}, ensure_ascii=False)
+
 window.__runPythonTask = run_task_code
+window.__runPythonTaskBatch = run_task_batch
     </script>
 </body>
 </html>

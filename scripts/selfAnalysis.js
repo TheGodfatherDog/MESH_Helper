@@ -51,7 +51,8 @@ window.initSelfAnalysis = function () {
         if (!location.href.includes('/reports') && !location.href.includes('/analysis')) return;
         if (document.getElementById(BTN_ID)) return;
 
-        const targetContainer = document.querySelector('div[data-test-component="undefined-subHeaderDescription"]') 
+        const targetContainer = document.querySelector('div[data-test-id="undefined-subHeaderDescription"]')
+                             || document.querySelector('div[data-test-component="undefined-subHeaderDescription"]')
                              || document.querySelector('.QB237DvcIUUPxM9b')
                              || document.querySelector('.CB0ScwmpHUQpV1F1');
 
@@ -131,7 +132,7 @@ window.initSelfAnalysis = function () {
             const genitiveFio = `${declineLastNameToGenitive(lastName)} ${fInitial} ${mInitial}`.trim();
 
             updateStatus(`Поиск элемента ввода и автозаполнение (${lastName})...`);
-            const filterInput = await waitForElement('div[data-test-component="reportSubjectTeacherFilterSelectTeacher"] input');
+            const filterInput = await waitForElement('div[data-test-id="reportSubjectTeacherFilterSelectTeacher"] input, div[data-test-component="reportSubjectTeacherFilterSelectTeacher"] input');
             if (!filterInput) throw new Error('Не найдено поле ввода учителя на странице.');
 
             filterInput.focus();
@@ -149,7 +150,9 @@ window.initSelfAnalysis = function () {
             await sleep(600);
 
             updateStatus('Открытие выпадающего списка предметов...');
-            const subjectSelectDiv = document.querySelector('div[data-test-component="reportSubjectTeacherFilterSelectSubject"]') 
+            const subjectSelectDiv = document.querySelector('div[data-test-id="reportSubjectTeacherFilterSelectSubject"]')
+                                  || document.querySelector('div[data-test-component="reportSubjectTeacherFilterSelectSubject"]')
+                                  || document.querySelector('div[data-test-id*="reportSubjectTeacherFilterSelect"]:not([data-test-id*="Teacher"])')
                                   || document.querySelector('div[data-test-component*="reportSubjectTeacherFilterSelect"]:not([data-test-component*="Teacher"])');
             if (!subjectSelectDiv) throw new Error('Не удалось обнаружить селектор выбора предмета.');
 
@@ -160,7 +163,7 @@ window.initSelfAnalysis = function () {
             if (!subjectTooltipUl) throw new Error('Список доступных предметов не открылся.');
 
             const subjects = Array.from(subjectTooltipUl.querySelectorAll('li')).map(li => ({
-                id: (li.getAttribute('data-test-component') || 'none').replace('option-', ''),
+                id: (li.getAttribute('data-test-id') || li.getAttribute('data-test-component') || 'none').replace('option-', ''),
                 name: li.textContent.trim()
             }));
 

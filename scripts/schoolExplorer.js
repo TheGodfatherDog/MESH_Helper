@@ -3927,7 +3927,7 @@ window.initSchoolExplorer = function () {
         }
 
         const aside = document.querySelector('aside.rUlQ9EWlNWIMbbZh.Et14spNe2tEZiyY3')
-                   || document.querySelector('aside:has(button[data-test-component="schoolButtonChoice"])');
+                   || document.querySelector('aside:has(button[data-test-id="schoolButtonChoice"]), aside:has(button[data-test-component="schoolButtonChoice"])');
         if (!aside) return;
 
         const configs = [

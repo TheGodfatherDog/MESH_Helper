@@ -32,6 +32,7 @@
         if (typeof initVprGenerator === 'function') initVprGenerator();
         if (typeof initSchoolExplorer === 'function') initSchoolExplorer();
         if (typeof initDebtorsHelper === 'function') initDebtorsHelper();
+        if (typeof initAutoGrading === 'function') initAutoGrading();
 
 
         isRunning = true;

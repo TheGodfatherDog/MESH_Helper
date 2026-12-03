@@ -29,7 +29,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return false;
     }
     if (request && request.action === 'openVprGenerator') {
-        chrome.tabs.create({ url: chrome.runtime.getURL('scripts/VPRGenerator/vpr.html') });
+        let url = chrome.runtime.getURL('scripts/VPRGenerator/vpr.html');
+        const params = new URLSearchParams();
+        if (sender.tab?.id) params.set('sourceTabId', String(sender.tab.id));
+        if (sender.tab?.url) {
+            try {
+                const host = new URL(sender.tab.url).hostname;
+                if (host) params.set('sourceHost', host);
+            } catch {}
+        }
+        const qs = params.toString();
+        if (qs) url += `?${qs}`;
+        chrome.tabs.create({ url });
         sendResponse({ ok: true });
         return false;
     }

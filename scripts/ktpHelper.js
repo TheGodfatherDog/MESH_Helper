@@ -74,7 +74,7 @@ window.initKtpHelper = function () {
     function injectKtpButton() {
         if (!location.href.includes('/teacher/study-process/planning')) return;
 
-        const descBlock = document.querySelector('div[data-test-component="undefined-subHeaderDescription"]');
+        const descBlock = document.querySelector('div[data-test-id="undefined-subHeaderDescription"], div[data-test-component="undefined-subHeaderDescription"]');
         if (!descBlock) return;
         if (document.getElementById(BTN_ID)) return;
 
@@ -119,7 +119,7 @@ window.initKtpHelper = function () {
 
     // Раскрытие аккордеона КТП по стабильному дата-атрибуту
     async function openKtpAccordion() {
-        const ktpCardSvg = document.querySelector('[data-test-component="calAndThemPlanningCard"]');
+        const ktpCardSvg = document.querySelector('[data-test-id="calAndThemPlanningCard"], [data-test-component="calAndThemPlanningCard"]');
         if (ktpCardSvg) {
             const btn = ktpCardSvg.closest('button') || ktpCardSvg.closest('div[role="button"]') || ktpCardSvg.parentElement;
             if (btn) {
@@ -150,7 +150,7 @@ window.initKtpHelper = function () {
 
         // Функция поиска строк классов: берет все <tr> с троеточиями
         const getFreshGroups = () => {
-            const dots = document.querySelectorAll('[data-test-component^="menuListClanAndThemPlanning"]');
+            const dots = document.querySelectorAll('[data-test-id^="menuListClanAndThemPlanning"], [data-test-component^="menuListClanAndThemPlanning"]');
             return Array.from(dots).map(d => d.closest('tr')).filter(Boolean);
         };
 
@@ -211,7 +211,7 @@ window.initKtpHelper = function () {
             }
 
             // ПЕРЕКЛЮЧЕНИЕ ПАГИНАЦИИ
-            const nextBtns = Array.from(document.querySelectorAll('button[data-test-component*="nextPage"]'));
+            const nextBtns = Array.from(document.querySelectorAll('button[data-test-id*="nextPage"], button[data-test-component*="nextPage"]'));
             const nextBtn = nextBtns.find(btn => btn.offsetParent !== null && !btn.disabled && !btn.hasAttribute('disabled'));
             
             if (nextBtn) {
@@ -231,7 +231,7 @@ window.initKtpHelper = function () {
 
     async function performActionOnGroup(groupRow, menuText, toastText) {
         // Находим троеточие в строке класса через точный дата-атрибут
-        const dotsSvg = groupRow.querySelector('[data-test-component^="menuListClanAndThemPlanning"]');
+        const dotsSvg = groupRow.querySelector('[data-test-id^="menuListClanAndThemPlanning"], [data-test-component^="menuListClanAndThemPlanning"]');
         if (!dotsSvg) throw new Error('Иконка троеточия не найдена в строке.');
 
         const dotsBtn = dotsSvg.closest('button') || dotsSvg;
@@ -274,11 +274,11 @@ window.initKtpHelper = function () {
         return new Promise((resolve, reject) => {
             const start = Date.now();
             const timer = setInterval(() => {
-                const spans = Array.from(document.querySelectorAll('[data-test-component$="Notify-MessageContainer"] span'))
+                const spans = Array.from(document.querySelectorAll('[data-test-id$="Notify-MessageContainer"] span, [data-test-component$="Notify-MessageContainer"] span'))
                     .filter(s => s.textContent.trim() === text);
                 if (spans.length && spans[0].offsetParent) {
                     clearInterval(timer);
-                    const closeBtn = spans[0].closest('[data-test-component$="notifyToastContainer"]')?.querySelector('button');
+                    const closeBtn = spans[0].closest('[data-test-id$="notifyToastContainer"], [data-test-component$="notifyToastContainer"]')?.querySelector('button');
                     resolve({ span: spans[0], closeBtn });
                 }
                 if (Date.now() - start > timeout) { clearInterval(timer); reject(); }

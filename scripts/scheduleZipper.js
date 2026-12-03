@@ -12,8 +12,8 @@ const SELECTORS = {
     header: '.QN6g3q4k70_f36be',
     topic: '.cdISCvPwy4Q2oujR > span:nth-child(2), .Yqc7KGCueoAVFI1x',
     time: '.f98PG7hpc0sIR_eP span',
-    btnHw: '[data-test-component*="Home-badgeStatus"]',
-    btnMark: '[data-test-component*="Book-badgeStatus"]',
+    btnHw: '[data-test-id*="Home-badgeStatus"], [data-test-component*="Home-badgeStatus"]',
+    btnMark: '[data-test-id*="Book-badgeStatus"], [data-test-component*="Book-badgeStatus"]',
     emptyBadge: 'QI9v7aY5vGDIwBRPd17S',
     ruler: '.kDceJpxARRwfSjiN',
     elasticWindow: '.mshhlpr-elastic-window',
@@ -55,9 +55,9 @@ const SELECTORS = {
     totalMini: '.mshhlpr-total-mini',
     statStack: '.mshhlpr-stat-stack',
     statPillClass: 'mshhlpr-stat-pill',
-    settingsBtn: 'button[data-test-component="scheduleHeaderSettingsView"]',
-    infoBtn: 'button[data-test-component="scheduleHeaderExportExcel"]',
-    toggleContainer: 'div[data-test-component="undefined-toggleContainer"]'
+    settingsBtn: 'button[data-test-id="scheduleHeaderSettingsView"], button[data-test-component="scheduleHeaderSettingsView"]',
+    infoBtn: 'button[data-test-id="scheduleHeaderExportExcel"], button[data-test-component="scheduleHeaderExportExcel"]',
+    toggleContainer: 'div[data-test-id="undefined-toggleContainer"], div[data-test-component="undefined-toggleContainer"]'
 };
 
 // Переменная отслеживания состояния показа кабинета (по умолчанию true, если еще не считывалось)
@@ -477,8 +477,8 @@ window.initScheduleZipper = function () {
     if (!window.__meshScheduleJournalBind) {
         document.addEventListener('mouseover', (e) => {
             if (!STATE.zip) return;
-            const toJ = e.target.closest(`${SELECTORS.group}, ${SELECTORS.btnMark}, button[data-test-component*="Book"]`);
-            const toL = e.target.closest(`${SELECTORS.btnHw}, button[data-test-component*="Home"]`);
+            const toJ = e.target.closest(`${SELECTORS.group}, ${SELECTORS.btnMark}, button[data-test-id*="Book"], button[data-test-component*="Book"]`);
+            const toL = e.target.closest(`${SELECTORS.btnHw}, button[data-test-id*="Home"], button[data-test-component*="Home"]`);
             if (toJ && !toJ.title) toJ.title = 'Перейти в журнал класса';
             if (toL && !toL.title) toL.title = 'Перейти к уроку и домашнему заданию';
         }, true);
@@ -498,68 +498,13 @@ window.initScheduleZipper = function () {
             const card = e.target.closest(SELECTORS.lesson);
             if (!card) return;
 
-            const toJournal = e.target.closest(`${SELECTORS.group}, ${SELECTORS.btnMark}, button[data-test-component*="Book"]`);
-            const toLesson = e.target.closest(`${SELECTORS.btnHw}, button[data-test-component*="Home"]`);
+            const toJournal = e.target.closest(`${SELECTORS.group}, ${SELECTORS.btnMark}, button[data-test-id*="Book"], button[data-test-component*="Book"]`);
+            const toLesson = e.target.closest(`${SELECTORS.btnHw}, button[data-test-id*="Home"], button[data-test-component*="Home"]`);
 
             if (toJournal || toLesson) {
                 e.preventDefault();
                 e.stopPropagation();
                 executeCardAction(card, toJournal || toLesson, toJournal ? 'К журналу' : 'К уроку');
-            }
-        }, true);
-
-        window.__meshScheduleJournalBind = true;
-    }
-
-    // --- ДЕЛЕГИРОВАННЫЙ СЛУШАТЕЛЬ КЛИКОВ, ПОДСКАЗОК И ТУМБЛЕРОВ ---
-    if (!window.__meshScheduleJournalBind) {
-        document.addEventListener('mouseover', (e) => {
-            const groupEl = e.target.closest(SELECTORS.group);
-            const marksEl = e.target.closest(SELECTORS.btnMark);
-            const hwEl = e.target.closest(SELECTORS.btnHw);
-
-            if (!STATE.zip) {
-                if (groupEl && groupEl.title) groupEl.title = '';
-                if (marksEl && marksEl.title) marksEl.title = '';
-                if (hwEl && hwEl.title) hwEl.title = '';
-                return;
-            }
-
-            if (groupEl && !groupEl.title) groupEl.title = 'Перейти в журнал класса';
-            if (marksEl && !marksEl.title) marksEl.title = 'Перейти в журнал класса';
-            if (hwEl && !hwEl.title) hwEl.title = 'Перейти к уроку и домашнему заданию';
-        }, true);
-
-        // Отслеживаем переключение тумблеров в меню настроек отображения
-        document.addEventListener('change', (e) => {
-            const container = e.target.closest(SELECTORS.toggleContainer);
-            if (container && container.textContent.toLowerCase().includes('кабинет')) {
-                const inp = container.querySelector('input');
-                if (inp) {
-                    isCabinetEnabled = inp.checked;
-                    sessionStorage.setItem('msh_cabinet_enabled', isCabinetEnabled);
-                    runPipeline();
-                }
-            }
-        }, true);
-
-        // Обработка кликов
-        document.addEventListener('click', async (e) => {
-            if (!STATE.zip) return;
-
-            const groupEl = e.target.closest(SELECTORS.group);
-            const marksEl = e.target.closest(SELECTORS.btnMark);
-            const hwEl = e.target.closest(SELECTORS.btnHw);
-            const lessonCard = e.target.closest(SELECTORS.lesson);
-
-            if (!lessonCard) return;
-
-            if (groupEl || marksEl) {
-                e.preventDefault(); e.stopPropagation();
-                await executeCardAction(lessonCard, marksEl || groupEl, 'К журналу');
-            } else if (hwEl) {
-                e.preventDefault(); e.stopPropagation();
-                await executeCardAction(lessonCard, hwEl, 'К уроку');
             }
         }, true);
 
@@ -932,7 +877,7 @@ window.initScheduleZipper = function () {
 
         // 2. Ищем ТОЛЬКО шапку расписания (по оригинальному классу или наличию шестерёнки настроек недели)
         const aside = document.querySelector(SELECTORS.scheduleAside)
-            || document.querySelector('aside:has(button[data-test-component="scheduleHeaderSettingsView"])');
+            || document.querySelector('aside:has(button[data-test-id="scheduleHeaderSettingsView"]), aside:has(button[data-test-component="scheduleHeaderSettingsView"])');
 
         // 3. Защита от утечки: запрещаем внедрение внутрь всплывающих шторок, модалок и диалогов ДЗ
         if (!aside || aside.closest('[role="dialog"], [class*="Drawer"], [class*="Modal"]')) {
@@ -1014,26 +959,33 @@ window.initScheduleZipper = function () {
             }
 
             /* --- ИЗОЛИРОВАННОЕ СКРЫТИЕ ПОДСКАЗОК УРОКОВ (АКТИВНО ТОЛЬКО ВНУТРИ СЕТКИ РАСПИСАНИЯ) --- */
-            body.mshhlpr-zipping-active:has(.nkAfYFPTIKgFNq2L) div[role="tooltip"].base-Popper-root:not(:has(input)):not(:has([data-test-component*="iconButtonInPopover"])) {
+            body.mshhlpr-zipping-active:has(.nkAfYFPTIKgFNq2L) div[role="tooltip"].base-Popper-root:not(:has(input)):not(:has([data-test-id*="iconButtonInPopover"])):not(:has([data-test-component*="iconButtonInPopover"])) {
                 opacity: 0 !important; pointer-events: none !important;
                 position: absolute !important; z-index: -9999 !important;
             }
 
+            button[data-test-id="scheduleHeaderSettingsView"],
+            button[data-test-id="scheduleHeaderExportExcel"],
             button[data-test-component="scheduleHeaderSettingsView"],
             button[data-test-component="scheduleHeaderExportExcel"] {
                 position: relative !important; z-index: 100 !important;
                 pointer-events: auto !important; cursor: pointer !important;
             }
             div.base-Popper-root:has(input),
+            div.base-Popper-root:has([data-test-id*="iconButtonInPopover"]),
             div.base-Popper-root:has([data-test-component*="iconButtonInPopover"]) {
                 opacity: 1 !important; pointer-events: auto !important; z-index: 999999 !important;
             }
 
+            body.mshhlpr-zipping-active [data-test-id*="Home-badgeStatus"],
+            body.mshhlpr-zipping-active [data-test-id*="Book-badgeStatus"],
             body.mshhlpr-zipping-active [data-test-component*="Home-badgeStatus"],
             body.mshhlpr-zipping-active [data-test-component*="Book-badgeStatus"] {
                 cursor: pointer !important; transition: transform 0.15s ease, opacity 0.15s ease !important;
                 border-radius: 4px !important;
             }
+            body.mshhlpr-zipping-active [data-test-id*="Home-badgeStatus"]:hover,
+            body.mshhlpr-zipping-active [data-test-id*="Book-badgeStatus"]:hover,
             body.mshhlpr-zipping-active [data-test-component*="Home-badgeStatus"]:hover,
             body.mshhlpr-zipping-active [data-test-component*="Book-badgeStatus"]:hover {
                 transform: scale(1.18) !important; opacity: 0.85 !important;

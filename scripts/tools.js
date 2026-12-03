@@ -300,7 +300,7 @@
             new MutationObserver(() => {
                 if (sch) return; sch = true;
                 requestAnimationFrame(() => {
-                    const c = document.querySelector('button[data-test-component="schoolButtonChoice"] .Uk9WOebWsBGRQNio');
+                    const c = document.querySelector('button[data-test-id="schoolButtonChoice"] .Uk9WOebWsBGRQNio, button[data-test-component="schoolButtonChoice"] .Uk9WOebWsBGRQNio');
                     if (c && !c.querySelector('.msh-author-av')) {
                         c.style.cssText = 'overflow:visible;pointer-events:auto;background:transparent;box-shadow:none;';
                         c.innerHTML = `<img src="${chrome.runtime.getURL('icons/Andrusha.png')}" class="msh-author-av" alt="Об авторе" style="width:44px;height:44px;border-radius:4px;object-fit:cover;cursor:pointer;pointer-events:auto;transition:transform .25s;border:none;display:block;position:relative;z-index:100;outline:none">`;

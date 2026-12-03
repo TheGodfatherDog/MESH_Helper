@@ -656,7 +656,7 @@
 
     function injectDebtorsButton() {
         if (location.pathname.replace(/\/$/, '') !== TARGET_PATH) { document.getElementById(BTN_ID)?.remove(); return; }
-        const aside = document.querySelector('aside.rUlQ9EWlNWIMbbZh.Et14spNe2tEZiyY3, aside:has(button[data-test-component="schoolButtonChoice"])');
+        const aside = document.querySelector('aside.rUlQ9EWlNWIMbbZh.Et14spNe2tEZiyY3, aside:has(button[data-test-id="schoolButtonChoice"]), aside:has(button[data-test-component="schoolButtonChoice"])');
         if (!aside || document.getElementById(BTN_ID)) return;
 
         const btn = document.createElement('button');

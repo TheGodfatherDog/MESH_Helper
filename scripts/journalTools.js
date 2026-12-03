@@ -59,24 +59,26 @@ window.initJournalTools = function () {
         return { ov, close };
     };
 
+    const getTestId = el => el?.getAttribute('data-test-id') || el?.getAttribute('data-test-component') || '';
+
     let isFetchingStacked = false;
 
     async function preloadStackedMarks() {
         if (isFetchingStacked) return;
         const gId = getGroupId();
-        const cells = Array.from(document.querySelectorAll('div[data-test-component^="markCell-"]:has(svg)'))
-            .filter(c => !(c.dataset.testComponent in cellMarksCache) && /[2-5]/.test(c.textContent));
+        const cells = Array.from(document.querySelectorAll('div[data-test-id^="markCell-"]:has(svg), div[data-test-component^="markCell-"]:has(svg)'))
+            .filter(c => !(getTestId(c) in cellMarksCache) && /[2-5]/.test(c.textContent));
         if (!gId || !cells.length) return;
         isFetchingStacked = true;
 
         try {
-            const stIds = [...new Set(cells.map(c => c.dataset.testComponent.match(/markCell-(\d+)_/)?.[1]).filter(Boolean))];
+            const stIds = [...new Set(cells.map(c => getTestId(c).match(/markCell-(\d+)_/)?.[1]).filter(Boolean))];
             const h = await getHeaders();
             const r = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/marks?group_ids=${gId}&student_profile_ids=${stIds.join(',')}&per_page=1000&page=1`, { headers: { ...h, "x-mes-subsystem": "journalw" } });
             const list = r.ok ? await r.json() : [];
 
             cells.forEach(c => {
-                const id = c.dataset.testComponent, [, sId, lId, cfId] = id.match(/markCell-(\d+)_(\d+)(?:_(\d+))?/) || [];
+                const id = getTestId(c), [, sId, lId, cfId] = id.match(/markCell-(\d+)_(\d+)(?:_(\d+))?/) || [];
                 const m = (Array.isArray(list) ? list : []).filter(x => !x.deleted_by && String(x.student_profile_id) === sId && String(x.schedule_lesson_id) === lId && (!cfId || String(x.control_form_id) === cfId) && !isNaN(parseInt(x.name)));
                 cellMarksCache[id] = m.length ? m.map(x => ({ val: +x.name, weight: +x.weight || 1 })) : false;
             });
@@ -95,11 +97,11 @@ window.initJournalTools = function () {
     const getWeightedMarks = (row) => {
         let needPreload = false;
         const res = Array.from(row.querySelectorAll('.R4p7ZXgwQ59R96TEeVm3')).filter(e =>
-            !e.closest('div[data-test-component*="final"], td[class*="final"]') && !isNaN(parseInt(e.textContent))
+            !e.closest('div[data-test-id*="final"], div[data-test-component*="final"], td[class*="final"]') && !isNaN(parseInt(e.textContent))
         ).flatMap(e => {
-            const val = +e.textContent.trim(), cell = e.closest('div[data-test-component*="markCell"]');
+            const val = +e.textContent.trim(), cell = e.closest('div[data-test-id*="markCell"], div[data-test-component*="markCell"]');
             if (!cell) return [{ val, weight: 1 }];
-            const cellId = cell.dataset.testComponent || '';
+            const cellId = getTestId(cell);
             const wSpan = Array.from(cell.querySelectorAll('span')).find(s => s !== e && /^\d+$/.test(s.textContent.trim()));
             const weight = wSpan ? (+wSpan.textContent.trim() || 1) : 1;
 
@@ -1137,7 +1139,7 @@ window.initJournalTools = function () {
     // --- 4. ОПРЕДЕЛЕНИЕ КОЛИЧЕСТВА УРОКОВ В НЕДЕЛЮ ---
     function detectWeeklyLessons() {
         const dates = [];
-        document.querySelectorAll('th:has(div[data-test-component*="scheduleLessonCell"])').forEach(th => {
+        document.querySelectorAll('th:has(div[data-test-id*="scheduleLessonCell"]), th:has(div[data-test-component*="scheduleLessonCell"])').forEach(th => {
             const d = parseInt(th.querySelector('.BR21L6DXj8Qc_95TamW2, .E8taxZlPjqlq_tc1djmu:last-child')?.textContent, 10);
             if (!isNaN(d)) {
                 const count = parseInt(th.getAttribute('colspan'), 10) || 1;
@@ -1159,12 +1161,12 @@ window.initJournalTools = function () {
             || Array.from(document.querySelectorAll('th span')).some(s => /ср\.\s*балл\s*по\s*(теме|итогу)/i.test(s.textContent));
         if (!hasExtraCols) return;
 
-        const btn = document.querySelector('button[data-test-component="JournalLayersPopupSettings"]');
+        const btn = document.querySelector('button[data-test-id="JournalLayersPopupSettings"], button[data-test-component="JournalLayersPopupSettings"]');
         if (!btn) return;
 
         isSyncingLayers = true;
         const st = document.createElement('style');
-        st.textContent = 'div[role="tooltip"][data-test-component="settingsSidePage"]{opacity:0!important;pointer-events:none!important}';
+        st.textContent = 'div[role="tooltip"][data-test-id="settingsSidePage"],div[role="tooltip"][data-test-component="settingsSidePage"]{opacity:0!important;pointer-events:none!important}';
         document.head.appendChild(st);
 
         try {
@@ -1172,15 +1174,15 @@ window.initJournalTools = function () {
             let pop = null;
             for (let i = 0; i < 20 && !pop; i++) {
                 await sleep(50);
-                pop = document.querySelector('div[role="tooltip"][data-test-component="settingsSidePage"]');
+                pop = document.querySelector('div[role="tooltip"][data-test-id="settingsSidePage"], div[role="tooltip"][data-test-component="settingsSidePage"]');
             }
             if (!pop) return;
 
-            for (const inp of pop.querySelectorAll('input[data-test-component="settingsSidePageToggleGridSettings"]')) {
+            for (const inp of pop.querySelectorAll('input[data-test-id="settingsSidePageToggleGridSettings"], input[data-test-component="settingsSidePageToggleGridSettings"]')) {
                 if (inp.checked) { inp.click(); await sleep(40); }
             }
 
-            (pop.querySelector('footer button[data-test-component="settingsSidePage"]') || btn).click();
+            (pop.querySelector('footer button[data-test-id="settingsSidePage"], footer button[data-test-component="settingsSidePage"]') || btn).click();
             await sleep(300);
             valState.sig = "";
         } finally {
@@ -1205,8 +1207,8 @@ window.initJournalTools = function () {
 
         const currentMin = valCfg.minMarks = valCache.classMinMarks[groupId];
         const rows = document.querySelectorAll('.f0eMcueVzidF1N9SAffu');
-        const activeBtn = Array.from(document.querySelectorAll('button[data-test-component^="JournalControlPanelView-journal"]')).find(b => b.classList.contains('C0qHlb4C7fAcYrnlODD0'));
-        const cMode = activeBtn ? activeBtn.getAttribute('data-test-component') : 'JournalControlPanelView-journal';
+        const activeBtn = Array.from(document.querySelectorAll('button[data-test-id^="JournalControlPanelView-journal"], button[data-test-component^="JournalControlPanelView-journal"]')).find(b => b.classList.contains('C0qHlb4C7fAcYrnlODD0'));
+        const cMode = activeBtn ? getTestId(activeBtn) : 'JournalControlPanelView-journal';
         const isFinals = cMode === 'JournalControlPanelView-journalResults';
 
         const getHint = v => v !== recommendedMin ? `С учётом количества уроков в неделю (${weeklyLessons}), минимальное количество оценок для аттестации ${recommendedMin}.` : '';
@@ -1288,10 +1290,10 @@ window.initJournalTools = function () {
         rows.forEach(r => {
             const n = r.querySelector('td span[title]')?.textContent.trim(); if(!n) return;
             if (isFinals) {
-                const gm = sel => { const d = r.querySelector(`div[data-test-component*="${sel}"]`); return d ? (d.querySelector('.R4p7ZXgwQ59R96TEeVm3') || d.querySelector('span'))?.textContent.trim() || 'N' : 'N'; };
+                const gm = sel => { const d = r.querySelector(`div[data-test-id*="${sel}"], div[data-test-component*="${sel}"]`); return d ? (d.querySelector('.R4p7ZXgwQ59R96TEeVm3') || d.querySelector('span'))?.textContent.trim() || 'N' : 'N'; };
                 sParts.push(`${n}:${gm('_yearResult')}:${gm('_yearExam')}:${gm('_yearAttestation')}`);
             } else {
-                const fc = r.querySelector('div[data-test-component*="final"]')?.closest('td');
+                const fc = r.querySelector('div[data-test-id*="final"], div[data-test-component*="final"]')?.closest('td');
                 const fv = fc?.querySelector('.R4p7ZXgwQ59R96TEeVm3')?.textContent.trim() || 'N';
                 const hc = fc?.className.includes('mshhlpr-final-') ? 1 : 0;
                 sParts.push(`${n}:${getWeightedMarks(r).map(m => `${m.val}${getSuperscript(m.weight)}`).join(',')}:${fv}:${hc}`);
@@ -1306,8 +1308,8 @@ window.initJournalTools = function () {
             
             if (isFinals) {
                 let s=0, c=0, yrC=null, yrV=null, exC=null, exV=null, fnC=null, fnV=null, periodMarksLog = [];
-                r.querySelectorAll('div[data-test-component*="markCell"]').forEach(cell => {
-                    const id = cell.getAttribute('data-test-component')||'', v = parseInt((cell.querySelector('.R4p7ZXgwQ59R96TEeVm3') || cell.querySelector('span'))?.textContent.trim());
+                r.querySelectorAll('div[data-test-id*="markCell"], div[data-test-component*="markCell"]').forEach(cell => {
+                    const id = getTestId(cell), v = parseInt((cell.querySelector('.R4p7ZXgwQ59R96TEeVm3') || cell.querySelector('span'))?.textContent.trim());
                     if(id.includes('_yearResult')) { yrC = cell.closest('td'); if(!isNaN(v)) yrV=v; }
                     else if(id.includes('_yearExam')) { exC = cell.closest('td'); if(!isNaN(v)) exV=v; }
                     else if(id.includes('_yearAttestation')) { fnC = cell.closest('td'); if(!isNaN(v)) fnV=v; }
@@ -1348,7 +1350,7 @@ window.initJournalTools = function () {
                 if (isNaN(aV) && weightSum > 0) aV = Number((ms.reduce((acc, el) => acc + (el.val * el.weight), 0) / weightSum).toFixed(2));
                 
                 const msFormatted = ms.map(m => `${m.val}${getSuperscript(m.weight)}`);
-                const fc = r.querySelector('div[data-test-component*="final"]')?.closest('td');
+                const fc = r.querySelector('div[data-test-id*="final"], div[data-test-component*="final"]')?.closest('td');
                 
                 if(fc) {
                     fc.classList.remove('mshhlpr-final-correct','mshhlpr-final-wrong','mshhlpr-final-missing');
@@ -1437,8 +1439,8 @@ window.initJournalTools = function () {
             
             if(isFinals) {
                 let s=0, c=0, mis=false;
-                r.querySelectorAll('div[data-test-component*="markCell"]').forEach(cl => {
-                    const id = cl.getAttribute('data-test-component')||'', v = parseInt((cl.querySelector('.R4p7ZXgwQ59R96TEeVm3') || cl.querySelector('span'))?.textContent.trim());
+                r.querySelectorAll('div[data-test-id*="markCell"], div[data-test-component*="markCell"]').forEach(cl => {
+                    const id = getTestId(cl), v = parseInt((cl.querySelector('.R4p7ZXgwQ59R96TEeVm3') || cl.querySelector('span'))?.textContent.trim());
                     if(id.includes('_yearResult')) { tCell = cl.closest('td'); if(!isNaN(v)) cur=v; }
                     else if(id.includes('_finalResult')) { if(!isNaN(v)) {s+=v;c++;} else mis=true; }
                 });
@@ -1453,7 +1455,7 @@ window.initJournalTools = function () {
                 if (isNaN(aV) && weightSum > 0) aV = ms.reduce((acc, el) => acc + (el.val * el.weight), 0) / weightSum;
                 if(!isNaN(aV)) exp = aV<=2.5?2:aV<=3.5?3:aV<=4.5?4:5;
                 
-                const finalDiv = r.querySelector('div[data-test-component*="final"]');
+                const finalDiv = r.querySelector('div[data-test-id*="final"], div[data-test-component*="final"]');
                 if (finalDiv) {
                     tCell = finalDiv.closest('td');
                     const valStr = finalDiv.querySelector('.R4p7ZXgwQ59R96TEeVm3')?.textContent.trim();
@@ -1471,8 +1473,8 @@ window.initJournalTools = function () {
     }
     
     async function emulate(cell, m) {
-        const div = cell.querySelector('div[data-test-component*="markCell"]') || cell.querySelector('div') || cell;
-        const key = (div.dataset?.testComponent || '').replace('markCell-', '');
+        const div = cell.querySelector('div[data-test-id*="markCell"], div[data-test-component*="markCell"]') || cell.querySelector('div') || cell;
+        const key = getTestId(div).replace('markCell-', '');
         div.scrollIntoView({ block: 'center', behavior: 'auto' });
         await sleep(50);
 
@@ -1486,17 +1488,18 @@ window.initJournalTools = function () {
         let pop = null;
         for (let i = 0; i < 15 && !pop; i++) {
             await sleep(60);
-            pop = document.querySelector(`div[data-test-component="markCellAlteration-${key}-FastPopup"]`) || document.querySelector('div[data-test-component*="-FastPopup"]');
+            pop = document.querySelector(`div[data-test-id="markCellAlteration-${key}-FastPopup"], div[data-test-component="markCellAlteration-${key}-FastPopup"]`)
+               || document.querySelector('div[data-test-id*="-FastPopup"], div[data-test-component*="-FastPopup"]');
         }
         if (!pop) throw new Error('FastPopup not found');
 
-        const markBtn = pop.querySelector(`button[data-test-component$="-SimpleMark-${m}"]`);
+        const markBtn = pop.querySelector(`button[data-test-id$="-SimpleMark-${m}"], button[data-test-component$="-SimpleMark-${m}"]`);
         if (!markBtn) throw new Error('Mark btn not found');
         markBtn.click();
         await sleep(120);
 
-        const saveBtn = pop.querySelector('button[data-test-component="FastSave"]');
-        (saveBtn && !saveBtn.disabled ? saveBtn : pop.querySelector('button[data-test-component*="-FastPopup-iconButtonInPopover"]'))?.click();
+        const saveBtn = pop.querySelector('button[data-test-id="FastSave"], button[data-test-component="FastSave"]');
+        (saveBtn && !saveBtn.disabled ? saveBtn : pop.querySelector('button[data-test-id*="-FastPopup-iconButtonInPopover"], button[data-test-component*="-FastPopup-iconButtonInPopover"]'))?.click();
         await sleep(200);
     }
 

@@ -18,7 +18,7 @@
     <style>
         :root {
             --page-padding: 5mm;
-            --font-family: 'Courier New', Courier, monospace;
+            --font-family: 'Times New Roman', Times, serif;
             --font-size: 11pt;
             --zoom-scale: 0.82;
         }
@@ -88,19 +88,74 @@
         .one-column-mode { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
         .two-columns-mode { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); column-gap: calc(var(--page-padding) * 1.6); }
         .column-block { position: relative; width: 100%; height: 100%; min-height: 0; max-height: 100%; overflow: hidden; }
-        .variant-header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1.5px solid #000; padding-bottom: 2px; margin-bottom: 4px; font-weight: bold; line-height: 1.15; }
-        .variant-left { font-size: 1.02em; }
-        .variant-right { font-size: 0.88em; }
+        .variant-header-box { user-select: none; margin-bottom: 5px; }
+        .variant-header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-bottom: 2px; font-weight: bold; line-height: 1.15; white-space: nowrap; overflow: hidden; }
+        .variant-left { font-size: 1.02em; flex-shrink: 0; white-space: nowrap; }
+        .variant-right { font-size: 0.88em; display: flex; align-items: baseline; gap: 10px; margin-left: auto; flex-shrink: 0; white-space: nowrap; }
+        .variant-student { white-space: nowrap; flex-shrink: 0; }
+        .variant-class { white-space: nowrap; flex-shrink: 0; }
+        .variant-barcode-wrap { width: 100%; padding: 0 2.5mm; line-height: 0; margin: 1mm 0 1.2mm 0; }
+        .variant-barcode-wrap.variant-barcode-answers { margin-top: 0.7mm; margin-bottom: 1.3mm; }
+        .variant-barcode-svg { width: 100%; height: 5.2mm; display: block; shape-rendering: crispEdges; image-rendering: pixelated; image-rendering: crisp-edges; }
+        .vpr-scan-divider { border-top: 1px dashed #cbd5e1; margin-top: 18px; padding-top: 16px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+        .vpr-btn-scan { background: linear-gradient(135deg, #2563eb, #1d4ed8); color: #fff; border: none; border-radius: 8px; padding: 11px 20px; font-size: 14.5px; font-weight: 700; cursor: pointer; box-shadow: 0 4px 12px rgba(37,99,235,0.22); transition: .15s; display: inline-flex; align-items: center; gap: 8px; }
+        .vpr-btn-scan:hover:not(:disabled) { transform: translateY(-1px); opacity: 0.96; }
+        .vpr-btn-scan:disabled { opacity: 0.6; cursor: not-allowed; }
+        .vpr-scan-overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.62); z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 16px; }
+        .vpr-scan-modal { background: #fff; border-radius: 14px; width: 1080px; max-width: 96vw; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 25px 55px rgba(0,0,0,0.3); }
+        .vpr-scan-head { background: linear-gradient(135deg, #2563eb, #1e40af); color: #fff; padding: 14px 20px; font-size: 15.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+        .vpr-scan-close { background: none; border: none; color: #fff; font-size: 22px; line-height: 1; cursor: pointer; }
+        .vpr-scan-body { padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; flex: 1; background: #f8fafc; }
+        .vpr-scan-foot { padding: 12px 20px; background: #fff; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .vpr-scan-progress-wrap, .vpr-scan-section { background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; }
+        .vpr-scan-section.is-err { border-color: #fca5a5; background: #fff5f5; }
+        .vpr-scan-bar-bg { height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 8px; }
+        .vpr-scan-bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #2563eb, #3b82f6); transition: width .15s; }
+        .vpr-scan-summary { display: flex; gap: 8px; flex-wrap: wrap; }
+        .vpr-scan-stat { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 7px 11px; font-size: 12.5px; font-weight: 600; }
+        .vpr-scan-stat.is-warn { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+        .vpr-scan-stat.is-ok { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
+        .vpr-scan-section-title { font-size: 14px; font-weight: 700; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        .vpr-scan-hint { font-size: 12px; font-weight: 500; color: #64748b; }
+        .vpr-unrec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 10px; }
+        .vpr-unrec-card { background: #fff; border: 1px solid #fca5a5; border-radius: 10px; padding: 10px; display: flex; gap: 10px; align-items: flex-start; }
+        .vpr-unrec-card.is-assigned { border-color: #86efac; background: #f0fdf4; }
+        .vpr-unrec-card.is-skipped { opacity: 0.55; border-color: #cbd5e1; background: #f1f5f9; }
+        .vpr-unrec-thumb-wrap { width: 124px; flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+        .vpr-unrec-thumb { width: 124px; height: 165px; object-fit: contain; background: #e2e8f0; border: 1px solid #cbd5e1; border-radius: 6px; cursor: zoom-in; }
+        .vpr-unrec-controls { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+        .vpr-unrec-controls select, .vpr-unrec-controls input { width: 100%; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12.5px; font-family: inherit; }
+        .vpr-unrec-meta { font-size: 12px; color: #475569; font-weight: 600; }
+        .vpr-rec-list { display: flex; flex-direction: column; gap: 8px; }
+        .vpr-rec-row { border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #fff; flex-wrap: wrap; }
+        .vpr-rec-row.is-incomplete { border-color: #fca5a5; background: #fef2f2; }
+        .vpr-rec-info { display: flex; flex-direction: column; gap: 3px; }
+        .vpr-rec-title { font-size: 13.5px; font-weight: 700; color: #1e293b; }
+        .vpr-rec-title small { color: #64748b; font-weight: 500; font-size: 12px; }
+        .vpr-rec-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .vpr-rec-thumbs { display: flex; gap: 6px; align-items: center; }
+        .vpr-rec-mini { width: 48px; height: 66px; object-fit: contain; border: 1px solid #cbd5e1; border-radius: 4px; background: #f1f5f9; cursor: zoom-in; }
+        .vpr-pill { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; }
+        .vpr-pill-ok { background: #dcfce7; color: #166534; }
+        .vpr-pill-warn { background: #fee2e2; color: #b91c1c; }
+        .vpr-pill-info { background: #dbeafe; color: #1e40af; }
+        .vpr-mesh-class-row { margin-bottom: 12px; }
+        .vpr-mesh-select-wrap { display: flex; gap: 6px; align-items: center; }
+        .vpr-mesh-select-wrap .vpr-select { flex: 1; }
+        .vpr-icon-btn { background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 8px; width: 38px; height: 38px; font-size: 16px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; transition: .15s; }
+        .vpr-icon-btn:hover:not(:disabled) { background: #e2e8f0; }
+        .vpr-icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .vpr-mesh-status { font-size: 11.5px; color: #64748b; margin-top: 4px; min-height: 15px; }
+        .vpr-mesh-status.is-loading { color: #2e7d32; font-weight: 600; }
+        .vpr-mesh-status.is-error { color: #dc2626; }
         .task-block { margin-bottom: 4px; break-inside: avoid; }
         .task-title { font-weight: bold; margin-bottom: 2px; display: flex; gap: 6px; align-items: baseline; line-height: 1.18; }
-        @keyframes tcPulseNum { 0%, 72%, 100% { opacity: 1; } 78%, 94% { opacity: 0; } }
-        @keyframes tcPulseIcon { 0%, 72%, 100% { opacity: 0; } 78%, 94% { opacity: 1; } }
         @keyframes tcSpin { to { transform: rotate(360deg); } }
         .task-circle { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 1.3em; height: 1.3em; font-size: 1.15em; line-height: 1; flex-shrink: 0; user-select: none; cursor: pointer; }
-        .task-circle .tc-num { animation: tcPulseNum 4s infinite; transition: opacity .15s; }
-        .task-circle .tc-icon { position: absolute; font-size: 0.8em; opacity: 0; animation: tcPulseIcon 4s infinite; transition: opacity .15s, transform .15s; }
-        .task-circle:hover .tc-num, .task-circle.is-loading .tc-num { opacity: 0 !important; animation: none !important; }
-        .task-circle:hover .tc-icon { opacity: 1 !important; animation: none !important; transform: scale(1.15); }
+        .task-circle .tc-num { transition: opacity .15s; }
+        .task-circle .tc-icon { position: absolute; font-size: 0.8em; opacity: 0; transition: opacity .15s, transform .15s; }
+        .task-circle:hover .tc-num, .task-circle.is-loading .tc-num { opacity: 0 !important; }
+        .task-circle:hover .tc-icon { opacity: 1 !important; transform: scale(1.15); }
         .task-circle.is-loading .tc-icon { opacity: 1 !important; animation: tcSpin .6s linear infinite !important; }
         .task-body { margin-left: 18px; line-height: 1.18; }
         .task-line { margin-bottom: 1px; word-break: break-word; }
@@ -153,13 +208,23 @@
                 </div>
                 <div class="vpr-grid">
                     <div class="vpr-col">
-                        <div style="margin-bottom: 14px;">
+                        <div class="vpr-mesh-class-row">
+                            <label class="vpr-label" for="myClassesSelect">Мои классы (МЭШ):</label>
+                            <div class="vpr-mesh-select-wrap">
+                                <select id="myClassesSelect" class="vpr-select" disabled>
+                                    <option value="">⏳ Загрузка классов...</option>
+                                </select>
+                                <button type="button" id="refreshClassesBtn" class="vpr-icon-btn" title="Обновить список классов из МЭШ">🔄</button>
+                            </div>
+                            <div id="myClassesStatus" class="vpr-mesh-status is-loading">⏳ Загрузка классов...</div>
+                        </div>
+                        <div style="margin-bottom: 12px;">
                             <label class="vpr-label" for="className">Название класса:</label>
-                            <input type="text" id="className" class="vpr-input" value="7-1">
+                            <input type="text" id="className" class="vpr-input" value="11-У">
                         </div>
                         <div class="vpr-label-row">
                             <label class="vpr-label" for="studentsList" style="margin: 0;">Список учеников:</label>
-                            <span id="countBadge" class="vpr-badge">3 уч.</span>
+                            <span id="countBadge" class="vpr-badge">4 уч.</span>
                         </div>
                         <textarea id="studentsList" class="vpr-textarea">Храмцов Андрей&#10;Перхурова Екатерина&#10;Елькина Милина&#10;Яцкевич Арина</textarea>
                         <div class="vpr-btn-group">
@@ -189,6 +254,13 @@
                         <button type="button" class="vpr-btn-main" id="genBtn">✨ Сгенерировать варианты</button>
                     </div>
                 </div>
+                <div class="vpr-scan-divider">
+                    <div style="font-size: 13px; color: #475569;">
+                        <b>Проверка и сортировка сканов:</b> загрузите отсканированный .pdf — работы автоматически развернутся, сгруппируются по классам и ученикам с добавлением правильных ответов.
+                    </div>
+                    <button type="button" class="vpr-btn-scan" id="scanPdfBtn">📂 Загрузить .pdf написанных работ</button>
+                    <input type="file" id="scanPdfFallbackInput" accept=".pdf,application/pdf" multiple style="display: none;">
+                </div>
             </div>
         </div>
     </div>
@@ -199,8 +271,8 @@
             <div class="toolbar-group">
                 <label for="fontFamilySelect">Шрифт:</label>
                 <select id="fontFamilySelect">
-                    <option value="'Courier New', Courier, monospace" selected>Courier New</option>
-                    <option value="'Times New Roman', Times, serif">Times New Roman</option>
+                    <option value="'Courier New', Courier, monospace">Courier New</option>
+                    <option value="'Times New Roman', Times, serif" selected>Times New Roman</option>
                     <option value="Arial, sans-serif">Arial</option>
                     <option value="Calibri, sans-serif">Calibri</option>
                 </select>
@@ -257,7 +329,9 @@
         <div class="viewport" id="viewportArea"></div>
     </div>
 
-    <iframe id="pythonSandboxFrame" src="pythonSandbox.html" style="display: none;"></iframe>
+    <iframe id="pythonSandboxFrame" data-src="pythonSandbox.html" style="display: none;"></iframe>
+    <script src="../projectsConfig.js"></script>
     <script src="vpr.js"></script>
+    <script src="vprScanner.js"></script>
 </body>
 </html>
