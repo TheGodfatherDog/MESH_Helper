@@ -69,6 +69,20 @@
         .vpr-btn-main { background: linear-gradient(135deg, #4caf50, #2e7d32); color: #fff; border: none; border-radius: 8px; padding: 12px 18px; font-size: 15px; font-weight: 700; cursor: pointer; width: 100%; box-shadow: 0 4px 12px rgba(46,125,50,0.25); transition: .15s; }
         .vpr-btn-main:hover:not(:disabled) { transform: translateY(-1px); opacity: 0.96; }
         .vpr-btn-main:disabled { opacity: 0.6; cursor: not-allowed; }
+        .vpr-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; margin-bottom: 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; font-weight: 600; color: #1e293b; cursor: pointer; user-select: none; }
+        .vpr-toggle-row:hover { border-color: #94a3b8; }
+        .vpr-switch { position: relative; display: inline-block; width: 38px; height: 22px; flex-shrink: 0; }
+        .vpr-switch input { position: absolute; opacity: 0; width: 0; height: 0; margin: 0; }
+        .vpr-switch-slider { position: absolute; inset: 0; background: #cbd5e1; border-radius: 999px; transition: background-color .2s; cursor: pointer; }
+        .vpr-switch-slider::before { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.25); transition: transform .2s; }
+        .vpr-switch input:checked + .vpr-switch-slider { background: #2e7d32; }
+        .vpr-switch input:checked + .vpr-switch-slider::before { transform: translateX(16px); }
+        .vpr-switch input:focus-visible + .vpr-switch-slider { outline: 2px solid #2e7d32; outline-offset: 2px; }
+        .vpr-switch-toolbar { width: 32px; height: 18px; }
+        .vpr-switch-toolbar .vpr-switch-slider { background: rgba(255,255,255,0.35); }
+        .vpr-switch-toolbar .vpr-switch-slider::before { width: 12px; height: 12px; left: 3px; top: 3px; }
+        .vpr-switch-toolbar input:checked + .vpr-switch-slider { background: #fff; }
+        .vpr-switch-toolbar input:checked + .vpr-switch-slider::before { transform: translateX(14px); background: #2e7d32; }
 
         /* Стили Редактора А4 (Вкладка 2) */
         .toolbar { position: sticky; top: 0; z-index: 1000; background: linear-gradient(135deg, #4caf50, #2e7d32); color: #fff; padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; box-shadow: 0 4px 15px rgba(0,0,0,0.2); }
@@ -89,6 +103,7 @@
         .two-columns-mode { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); column-gap: calc(var(--page-padding) * 1.6); }
         .column-block { position: relative; width: 100%; height: 100%; min-height: 0; max-height: 100%; overflow: hidden; }
         .variant-header-box { user-select: none; margin-bottom: 5px; }
+        .variant-header-box.no-barcode .variant-header { border-bottom: 1px solid #000; padding-bottom: 3px; }
         .variant-header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding-bottom: 2px; font-weight: bold; line-height: 1.15; white-space: nowrap; overflow: hidden; }
         .variant-left { font-size: 1.02em; flex-shrink: 0; white-space: nowrap; }
         .variant-right { font-size: 0.88em; display: flex; align-items: baseline; gap: 10px; margin-left: auto; flex-shrink: 0; white-space: nowrap; }
@@ -251,6 +266,13 @@
                         <div id="tasksContainer" class="vpr-task-list">
                             <div style="color: #64748b; padding: 10px;">⏳ Сканирование папки заданий...</div>
                         </div>
+                        <label class="vpr-toggle-row" for="barcodeToggle">
+                            <span>Добавить штрих-код для сканирования</span>
+                            <span class="vpr-switch">
+                                <input type="checkbox" id="barcodeToggle">
+                                <span class="vpr-switch-slider"></span>
+                            </span>
+                        </label>
                         <button type="button" class="vpr-btn-main" id="genBtn">✨ Сгенерировать варианты</button>
                     </div>
                 </div>
@@ -310,6 +332,15 @@
                 <label class="toolbar-check">
                     <input type="checkbox" id="duplexCheckbox" checked>
                     <span>🖨️ Двусторонняя печать (перенос на оборот)</span>
+                </label>
+            </div>
+            <div class="toolbar-group">
+                <label class="toolbar-check" for="editorBarcodeToggle">
+                    <span class="vpr-switch vpr-switch-toolbar">
+                        <input type="checkbox" id="editorBarcodeToggle">
+                        <span class="vpr-switch-slider"></span>
+                    </span>
+                    <span>Добавить штрих-код для сканирования</span>
                 </label>
             </div>
             <div class="toolbar-group">

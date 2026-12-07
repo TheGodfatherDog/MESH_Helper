@@ -23,7 +23,6 @@ window.initAutoGrading = function () {
         existingMode: 'skip'
     });
 
-    const profileIdCache = new Map();
     let activeModalState = null;
     let lastPathname = '';
     let routeCheckScheduled = false;
@@ -75,9 +74,9 @@ window.initAutoGrading = function () {
     }
 
     function formatIsoDate(value) {
+        if (typeof normMeshIsoDate === 'function') return normMeshIsoDate(value);
         const date = parsePortalDate(value);
-        if (!date) return '';
-        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+        return date ? `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` : '';
     }
 
     function validateThresholds(settings) {
@@ -184,14 +183,6 @@ window.initAutoGrading = function () {
 
     // === АВТОРИЗАЦИЯ И API (V3.0.2) ===
 
-    function isDigitalEntry(entry) {
-        return Boolean(entry && !entry.deleted_at && entry.is_digital_homework === true);
-    }
-
-    function digitalEntries(homework) {
-        return (homework?.homework_entries || []).filter(isDigitalEntry);
-    }
-
     function getHomeworkIdFromPath() {
         return location.pathname.match(/^\/teacher\/study-process\/home-tasks\/(\d+)/)?.[1] || '';
     }
@@ -206,66 +197,19 @@ window.initAutoGrading = function () {
         return result ? `?${result}` : '';
     }
 
-    function resolveAid(aid) {
-        const ok = value => {
-            const n = Number(value);
-            return n > 0 && n < 100 ? n : 0;
-        };
-        let resolved = ok(aid) || ok(new URLSearchParams(location.search).get('academic_year_id'));
-        if (!resolved) {
-            try {
-                for (const res of performance.getEntriesByType('resource').reverse()) {
-                    const m = res.name.match(/[?&]academic_year_id=(\d+)/);
-                    if (m && (resolved = ok(m[1]))) break;
-                }
-            } catch (e) {}
-        }
-        return String(resolved || 14);
-    }
-
-    async function fetchTeacherProfileId(apiBase, token) {
-        const cacheKey = `${apiBase}|${token}`;
-        if (profileIdCache.has(cacheKey)) return profileIdCache.get(cacheKey);
-
-        try {
-            const response = await fetch(`${apiBase}/api/ej/acl/v1/sessions`, {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: {
-                    accept: 'application/json',
-                    'content-type': 'application/json',
-                    authorization: `Bearer ${token}`,
-                    'x-mes-subsystem': 'teacherweb',
-                    'x-mes-hostid': '9',
-                    'x-mes-roleid': '9'
-                },
-                body: JSON.stringify({ auth_token: token })
-            });
-            if (response.ok) {
-                const data = await response.json();
-                const teacher = data.profiles?.find(p => p.type === 'teacher' || p.profile_type === 'teacher')
-                    || data.profiles?.[0];
-                const id = teacher?.id ? String(teacher.id) : '';
-                if (id) {
-                    profileIdCache.set(cacheKey, id);
-                    return id;
-                }
-            }
-        } catch (e) {}
-        return '';
-    }
-
     async function getAuth() {
         const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
         const token = auth?.token || '';
         if (!token) {
             throw new Error('Токен МЭШ ещё не получен. Обновите страницу портала и повторите попытку.');
         }
-        const profileId = auth?.profileId || await fetchTeacherProfileId(getApiBase(), token);
+        const profileId = auth?.profileId || (typeof getMeshSessionInfo === 'function' ? (await getMeshSessionInfo({ token }))?.profileId : '') || '';
         return {
             token,
             profileId: String(profileId || ''),
-            aid: resolveAid(auth?.aid)
+            aid: (typeof resolveMeshAcademicYearId === 'function')
+                ? await resolveMeshAcademicYearId(auth?.aid)
+                : String(auth?.aid || '14')
         };
     }
 
@@ -314,26 +258,6 @@ window.initAutoGrading = function () {
         }
     }
 
-    async function coreGet(path, params = {}) {
-        return requestJson(`${coreApi()}${path}${buildQuery(params)}`, {
-            headers: await getHeaders('teacherweb')
-        });
-    }
-
-    async function planGet(path, params = {}) {
-        return requestJson(`${planApi()}${path}${buildQuery(params)}`, {
-            headers: await getHeaders('teacherweb')
-        });
-    }
-
-    async function lrsRequest(body, page = 0) {
-        return requestJson(`${lrsV2Api()}/bulk/results?page=${page}&size=50`, {
-            method: 'POST',
-            headers: await getHeaders('teacherweb'),
-            body: JSON.stringify(body)
-        });
-    }
-
     async function fetchLrsResults(entries) {
         const requestBody = {
             results: entries.map(entry => ({ work_id: String(entry.id), work_type: 1 }))
@@ -344,7 +268,7 @@ window.initAutoGrading = function () {
         let pages = 1;
         const results = [];
         do {
-            const response = await lrsRequest(requestBody, page);
+            const response = await requestJson(`${lrsV2Api()}/bulk/results?page=${page}&size=50`, { method: 'POST', headers: await getHeaders('teacherweb'), body: JSON.stringify(requestBody) });
             const payload = response.data || {};
             results.push(...asArray(payload));
             pages = Number(payload.totalPages ?? payload.total_pages ?? 1) || 1;
@@ -358,7 +282,7 @@ window.initAutoGrading = function () {
         let pages = 1;
         const items = [];
         do {
-            const response = await coreGet(path, { ...params, page, per_page: perPage });
+            const response = await requestJson(`${coreApi()}${path}${buildQuery({ ...params, page, per_page: perPage })}`, { headers: await getHeaders('teacherweb') });
             items.push(...asArray(response.data));
             pages = Number(
                 response.headers.get('x-pagination-total-pages') ||
@@ -452,20 +376,9 @@ window.initAutoGrading = function () {
         row.reason = reason;
     }
 
-    async function getCurrentHomework() {
-        const homeworkId = getHomeworkIdFromPath();
-        if (!homeworkId) throw new Error('Откройте страницу конкретного домашнего задания.');
-        return (await coreGet(`/homeworks/${homeworkId}`)).data;
-    }
-
-    async function getGroup(groupId) {
-        const response = await planGet(`/groups/${groupId}`);
-        return response.data;
-    }
-
     async function getScheduleItem(homework, aid) {
         const isoDate = formatIsoDate(homework.date_prepared_for);
-        const response = await planGet('/schedule_items', {
+        const response = await requestJson(`${planApi()}/schedule_items${buildQuery({
             academic_year_id: aid,
             group_id: homework.group_id,
             from: isoDate,
@@ -476,7 +389,7 @@ window.initAutoGrading = function () {
             with_period: true,
             with_rooms_info: true,
             per_page: 100
-        });
+        })}`, { headers: await getHeaders('teacherweb') });
         return asArray(response.data).find(item =>
             item.homeworks_to_verify?.some(link => Number(link.id) === Number(homework.id))
         ) || null;
@@ -494,13 +407,13 @@ window.initAutoGrading = function () {
     async function getControlForm(homework, group, profiles, aid) {
         let educationLevelId = group.education_level_id || profiles.find(profile => profile.education_level_id)?.education_level_id;
         if (!educationLevelId && group.class_level_id) {
-            const classLevels = asArray((await coreGet('/class_levels')).data);
+            const classLevels = asArray((await requestJson(`${coreApi()}/class_levels`, { headers: await getHeaders('teacherweb') })).data);
             educationLevelId = classLevels.find(level => Number(level.id) === Number(group.class_level_id))?.education_level_id;
         }
         const schoolId = profiles.find(profile => profile.school_id)?.school_id || group.school_id;
         if (!educationLevelId || !schoolId) return null;
 
-        const response = await coreGet('/control_forms', {
+        const response = await requestJson(`${coreApi()}/control_forms${buildQuery({
             type: 'digital_training',
             education_level_id: educationLevelId,
             with_grade_system: true,
@@ -508,7 +421,7 @@ window.initAutoGrading = function () {
             academic_year_id: aid,
             school_id: schoolId,
             subject_id: homework.subject_id
-        });
+        })}`, { headers: await getHeaders('teacherweb') });
         return asArray(response.data)[0] || null;
     }
 
@@ -543,15 +456,17 @@ window.initAutoGrading = function () {
 
     async function fetchHomeworkData() {
         const auth = await getAuth();
-        const homework = await getCurrentHomework();
-        const entries = homework.deleted_at ? [] : digitalEntries(homework);
+        const homeworkId = getHomeworkIdFromPath();
+        if (!homeworkId) throw new Error('Откройте страницу конкретного домашнего задания.');
+        const homework = (await requestJson(`${coreApi()}/homeworks/${homeworkId}`, { headers: await getHeaders('teacherweb') })).data;
+        const entries = homework.deleted_at ? [] : (homework?.homework_entries || []).filter(e => e && !e.deleted_at && e.is_digital_homework === true);
         if (!entries.length) {
             return { homework, entries: [], group: null, profiles: [], lrsResults: [], scheduleItem: null, controlForm: null, marks: [], attendances: [], warning: 'В этом задании нет автопроверяемых тестов ЦДЗ.' };
         }
 
         const studentIds = [...new Set(entries.flatMap(entry => entry.student_ids || []).map(Number).filter(Boolean))];
         const [group, profiles, lrsResults, scheduleItem] = await Promise.all([
-            getGroup(homework.group_id),
+            requestJson(`${planApi()}/groups/${homework.group_id}`, { headers: await getHeaders('teacherweb') }).then(r => r.data),
             getProfiles(studentIds, auth.aid),
             fetchLrsResults(entries),
             getScheduleItem(homework, auth.aid)
@@ -1030,132 +945,7 @@ window.initAutoGrading = function () {
         const overlay = document.createElement('div');
         overlay.id = MODAL_ID;
         overlay.className = 'mshhlpr-modal-overlay mshhlpr-ag-overlay';
-        overlay.innerHTML = `
-            <div class="mshhlpr-modal-content mshhlpr-ag-modal">
-                <div class="mshhlpr-modal-header">
-                    <div class="mshhlpr-ag-header-left">
-                        <span id="msh-ag-title">Автооценка ЦДЗ</span>
-                        <span id="msh-ag-header-badge" class="mshhlpr-ag-header-badge" hidden></span>
-                    </div>
-                    <div class="mshhlpr-ag-header-actions">
-                        <button id="msh-ag-refresh" class="mshhlpr-ag-icon-btn" type="button" title="Обновить данные с сервера" aria-label="Обновить данные">🔄</button>
-                        <button class="mshhlpr-modal-close" type="button" aria-label="Закрыть">&times;</button>
-                    </div>
-                </div>
-                <div class="mshhlpr-ag-layout">
-                    <div class="mshhlpr-ag-settings">
-                        <div class="mshhlpr-ag-card">
-                            <div class="mshhlpr-ag-card-head">
-                                <span class="mshhlpr-ag-card-title">Пороги отметок</span>
-                                <div class="mshhlpr-ag-seg mshhlpr-ag-seg-compact" data-ag-seg="thresholdUnit">
-                                    <button type="button" class="mshhlpr-ag-seg-btn is-active" data-val="percent" aria-pressed="true">%</button>
-                                    <button type="button" class="mshhlpr-ag-seg-btn" data-val="points" aria-pressed="false">Баллы</button>
-                                </div>
-                            </div>
-                            <div class="mshhlpr-ag-thresholds">
-                                ${[3, 4, 5].map(grade => `
-                                    <label class="mshhlpr-ag-thr-item">
-                                        <span class="mshhlpr-ag-thr-label">
-                                            <span class="mshhlpr-ag-thr-badge mshhlpr-ag-thr-badge-${grade}">${grade}</span>
-                                            <span>от</span>
-                                        </span>
-                                        <span class="mshhlpr-ag-input-with-suffix">
-                                            <input id="msh-ag-grade${grade}" class="mshhlpr-input" type="number" min="0" step="1">
-                                            <small data-threshold-suffix>%</small>
-                                        </span>
-                                    </label>`).join('')}
-                            </div>
-                            <div id="msh-ag-threshold-err" class="mshhlpr-ag-field-err" hidden></div>
-                        </div>
-
-                        <div class="mshhlpr-ag-card">
-                            <div class="mshhlpr-ag-card-title">Ограничения</div>
-                            <label class="mshhlpr-ag-switch-row">
-                                <span class="mshhlpr-ag-switch-text">
-                                    <strong>Не ставить 5 за ЦДЗ</strong>
-                                    <small>Оценка 5 понижается до 4</small>
-                                </span>
-                                <span class="mshhlpr-ios-switch mshhlpr-ag-switch">
-                                    <input type="checkbox" id="msh-ag-no-grade5">
-                                    <span class="mshhlpr-ios-slider"></span>
-                                </span>
-                            </label>
-                            <label class="mshhlpr-ag-switch-row">
-                                <span class="mshhlpr-ag-switch-text">
-                                    <strong>Штраф за доп. попытки</strong>
-                                    <small>Снижает за пересдачи, не ниже 3</small>
-                                </span>
-                                <span class="mshhlpr-ios-switch mshhlpr-ag-switch">
-                                    <input type="checkbox" id="msh-ag-penalty">
-                                    <span class="mshhlpr-ios-slider"></span>
-                                </span>
-                            </label>
-                        </div>
-
-                        <div class="mshhlpr-ag-card">
-                            <div class="mshhlpr-ag-card-title">Правила выставления</div>
-                            <div class="mshhlpr-ag-seg-group">
-                                <span class="mshhlpr-ag-seg-label">Невыполненное ЦДЗ</span>
-                                <div class="mshhlpr-ag-seg" data-ag-seg="missingMode">
-                                    <button type="button" class="mshhlpr-ag-seg-btn is-active" data-val="2" aria-pressed="true">Ставить 2</button>
-                                    <button type="button" class="mshhlpr-ag-seg-btn" data-val="skip" aria-pressed="false">Не ставить</button>
-                                </div>
-                            </div>
-                            <div class="mshhlpr-ag-seg-group">
-                                <span class="mshhlpr-ag-seg-label">Отсутствующие на уроке</span>
-                                <div class="mshhlpr-ag-seg" data-ag-seg="absentMode">
-                                    <button type="button" class="mshhlpr-ag-seg-btn is-active" data-val="skip" aria-pressed="true">Пропускать</button>
-                                    <button type="button" class="mshhlpr-ag-seg-btn" data-val="completed" aria-pressed="false">За сделанное</button>
-                                </div>
-                            </div>
-                            <div class="mshhlpr-ag-seg-group">
-                                <span class="mshhlpr-ag-seg-label">Уже есть отметка</span>
-                                <div class="mshhlpr-ag-seg" data-ag-seg="existingMode">
-                                    <button type="button" class="mshhlpr-ag-seg-btn is-active" data-val="skip" aria-pressed="true">Не менять</button>
-                                    <button type="button" class="mshhlpr-ag-seg-btn" data-val="overwrite" aria-pressed="false">Заменить</button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="mshhlpr-ag-preview">
-                        <div class="mshhlpr-ag-topbar">
-                            <div id="msh-ag-summary" class="mshhlpr-ag-summary">
-                                <span>Загрузка…</span>
-                            </div>
-                            <div id="msh-ag-dist" class="mshhlpr-ag-dist"></div>
-                        </div>
-                        <div id="msh-ag-status" class="mshhlpr-ag-status" hidden></div>
-                        <div class="mshhlpr-ag-table-wrap">
-                            <table class="mshhlpr-ag-table">
-                                <thead><tr>
-                                    <th class="mshhlpr-ag-col-num">№</th>
-                                    <th>Ученик</th>
-                                    <th>Статус</th>
-                                    <th>Результат</th>
-                                    <th>Оценка</th>
-                                    <th>Итог</th>
-                                </tr></thead>
-                                <tbody id="msh-ag-preview-body">
-                                    <tr><td colspan="6" class="mshhlpr-ag-empty">Загрузка результатов ЦДЗ…</td></tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-                <div class="mshhlpr-modal-footer mshhlpr-ag-footer">
-                    <span id="msh-ag-footer-note">Настройки сохраняются для вашего профиля</span>
-                    <div id="msh-ag-footer-normal" class="mshhlpr-ag-footer-actions">
-                        <button id="msh-ag-cancel" class="mshhlpr-action-btn-secondary" type="button">Закрыть</button>
-                        <button id="msh-ag-apply" class="mshhlpr-btn mshhlpr-btn-success" type="button" disabled>Выставить отметки</button>
-                    </div>
-                    <div id="msh-ag-footer-confirm" class="mshhlpr-ag-confirm-bar" hidden>
-                        <span id="msh-ag-confirm-text" class="mshhlpr-ag-confirm-text"></span>
-                        <button id="msh-ag-confirm-cancel" class="mshhlpr-action-btn-secondary" type="button">Отмена</button>
-                        <button id="msh-ag-confirm-ok" class="mshhlpr-btn mshhlpr-btn-success" type="button">Да, выставить</button>
-                    </div>
-                </div>
-            </div>`;
+        overlay.innerHTML = `<div class="mshhlpr-modal-content mshhlpr-ag-modal"><div class="mshhlpr-modal-header"><div class="mshhlpr-ag-header-left"><span id="msh-ag-title">Автооценка ЦДЗ</span><span id="msh-ag-header-badge" class="mshhlpr-ag-header-badge" hidden></span></div><div class="mshhlpr-ag-header-actions"><button id="msh-ag-refresh" class="mshhlpr-ag-icon-btn" type="button" title="Обновить данные с сервера" aria-label="Обновить данные">🔄</button><button class="mshhlpr-modal-close" type="button" aria-label="Закрыть">&times;</button></div></div><div class="mshhlpr-ag-layout"><div class="mshhlpr-ag-settings"><div class="mshhlpr-ag-card"><div class="mshhlpr-ag-card-head"><span class="mshhlpr-ag-card-title">Пороги отметок</span><div class="mshhlpr-ag-seg mshhlpr-ag-seg-compact" data-ag-seg="thresholdUnit"><button type="button" class="mshhlpr-ag-seg-btn is-active" data-val="percent" aria-pressed="true">%</button><button type="button" class="mshhlpr-ag-seg-btn" data-val="points" aria-pressed="false">Баллы</button></div></div><div class="mshhlpr-ag-thresholds">${[3, 4, 5].map(grade => `<label class="mshhlpr-ag-thr-item"><span class="mshhlpr-ag-thr-label"><span class="mshhlpr-ag-thr-badge mshhlpr-ag-thr-badge-${grade}">${grade}</span><span>от</span></span><span class="mshhlpr-ag-input-with-suffix"><input id="msh-ag-grade${grade}" class="mshhlpr-input" type="number" min="0" step="1"><small data-threshold-suffix>%</small></span></label>`).join('')}</div><div id="msh-ag-threshold-err" class="mshhlpr-ag-field-err" hidden></div></div><div class="mshhlpr-ag-card"><div class="mshhlpr-ag-card-title">Ограничения</div><label class="mshhlpr-ag-switch-row"><span class="mshhlpr-ag-switch-text"><strong>Не ставить 5 за ЦДЗ</strong><small>Оценка 5 понижается до 4</small></span><span class="mshhlpr-ios-switch mshhlpr-ag-switch"><input type="checkbox" id="msh-ag-no-grade5"><span class="mshhlpr-ios-slider"></span></span></label><label class="mshhlpr-ag-switch-row"><span class="mshhlpr-ag-switch-text"><strong>Штраф за доп. попытки</strong><small>Снижает за пересдачи, не ниже 3</small></span><span class="mshhlpr-ios-switch mshhlpr-ag-switch"><input type="checkbox" id="msh-ag-penalty"><span class="mshhlpr-ios-slider"></span></span></label></div><div class="mshhlpr-ag-card"><div class="mshhlpr-ag-card-title">Правила выставления</div><div class="mshhlpr-ag-seg-group"><span class="mshhlpr-ag-seg-label">Невыполненное ЦДЗ</span><div class="mshhlpr-ag-seg" data-ag-seg="missingMode"><button type="button" class="mshhlpr-ag-seg-btn is-active" data-val="2" aria-pressed="true">Ставить 2</button><button type="button" class="mshhlpr-ag-seg-btn" data-val="skip" aria-pressed="false">Не ставить</button></div></div><div class="mshhlpr-ag-seg-group"><span class="mshhlpr-ag-seg-label">Отсутствующие на уроке</span><div class="mshhlpr-ag-seg" data-ag-seg="absentMode"><button type="button" class="mshhlpr-ag-seg-btn is-active" data-val="skip" aria-pressed="true">Пропускать</button><button type="button" class="mshhlpr-ag-seg-btn" data-val="completed" aria-pressed="false">За сделанное</button></div></div><div class="mshhlpr-ag-seg-group"><span class="mshhlpr-ag-seg-label">Уже есть отметка</span><div class="mshhlpr-ag-seg" data-ag-seg="existingMode"><button type="button" class="mshhlpr-ag-seg-btn is-active" data-val="skip" aria-pressed="true">Не менять</button><button type="button" class="mshhlpr-ag-seg-btn" data-val="overwrite" aria-pressed="false">Заменить</button></div></div></div></div><div class="mshhlpr-ag-preview"><div class="mshhlpr-ag-topbar"><div id="msh-ag-summary" class="mshhlpr-ag-summary"><span>Загрузка…</span></div><div id="msh-ag-dist" class="mshhlpr-ag-dist"></div></div><div id="msh-ag-status" class="mshhlpr-ag-status" hidden></div><div class="mshhlpr-ag-table-wrap"><table class="mshhlpr-ag-table"><thead><tr><th class="mshhlpr-ag-col-num">№</th><th>Ученик</th><th>Статус</th><th>Результат</th><th>Оценка</th><th>Итог</th></tr></thead><tbody id="msh-ag-preview-body"><tr><td colspan="6" class="mshhlpr-ag-empty">Загрузка результатов ЦДЗ…</td></tr></tbody></table></div></div></div><div class="mshhlpr-modal-footer mshhlpr-ag-footer"><span id="msh-ag-footer-note">Настройки сохраняются для вашего профиля</span><div id="msh-ag-footer-normal" class="mshhlpr-ag-footer-actions"><button id="msh-ag-cancel" class="mshhlpr-action-btn-secondary" type="button">Закрыть</button><button id="msh-ag-apply" class="mshhlpr-btn mshhlpr-btn-success" type="button" disabled>Выставить отметки</button></div><div id="msh-ag-footer-confirm" class="mshhlpr-ag-confirm-bar" hidden><span id="msh-ag-confirm-text" class="mshhlpr-ag-confirm-text"></span><button id="msh-ag-confirm-cancel" class="mshhlpr-action-btn-secondary" type="button">Отмена</button><button id="msh-ag-confirm-ok" class="mshhlpr-btn mshhlpr-btn-success" type="button">Да, выставить</button></div></div></div>`;
         document.body.appendChild(overlay);
 
         const close = () => {

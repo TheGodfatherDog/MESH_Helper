@@ -4,7 +4,6 @@ window.initSelfAnalysis = function () {
     const getApiBase = () => (typeof getMeshApiBase === "function" ? getMeshApiBase() : (window.getMeshApiBase ? window.getMeshApiBase() : window.location.origin));
     const LOG_TAG = '[МЭШ Помогатор][SelfAnalysis]:';
     const BTN_ID = 'mshhlpr-self-analysis-btn';
-    const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     console.log(LOG_TAG, 'Модуль самоанализа запущен.');
 
@@ -29,22 +28,7 @@ window.initSelfAnalysis = function () {
         const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
         let token = auth?.token, profileId = auth?.profileId;
         if (!token) throw new Error('Сессионный токен не найден. Попробуйте обновить страницу.');
-        return { token: `Bearer ${token}`, profileId: profileId || '' };
-    }
-
-    function waitForElement(selector, timeout = 10000) {
-        return new Promise((resolve) => {
-            const el = document.querySelector(selector);
-            if (el) return resolve(el);
-            const start = Date.now();
-            const timer = setInterval(() => {
-                const found = document.querySelector(selector);
-                if (found || Date.now() - start > timeout) {
-                    clearInterval(timer);
-                    resolve(found || null);
-                }
-            }, 200);
-        });
+        return { token: `Bearer ${token}`, profileId: profileId || '', aid: auth?.aid || '' };
     }
 
     function injectSelfAnalisButton() {
@@ -110,84 +94,157 @@ window.initSelfAnalysis = function () {
 
             const sessionAuth = await getAuthSession();
             const cleanToken = sessionAuth.token.replace('Bearer ', '').trim();
+            const aid = (typeof resolveMeshAcademicYearId === 'function')
+                ? await resolveMeshAcademicYearId(sessionAuth.aid)
+                : String(sessionAuth.aid || '14');
 
             updateStatus('Определение ФИО текущего преподавателя...');
-            const sessionData = await fetch(`${getApiBase()}/api/ej/acl/v1/sessions`, {
-                method: "POST",
-                headers: { "profile-id": String(sessionAuth.profileId), "x-mes-subsystem": "teacherweb", "accept": "application/json", "content-type": "application/json" },
-                body: JSON.stringify({ auth_token: cleanToken })
-            }).then(r => r.json());
+            const sessionInfo = typeof getMeshSessionInfo === 'function'
+                ? await getMeshSessionInfo({ token: cleanToken, profileId: sessionAuth.profileId })
+                : null;
+            if (!sessionInfo?.lastName) throw new Error('Не удалось получить данные о сессии.');
 
-            if (!sessionData?.last_name) throw new Error('Не удалось получить данные о сессии.');
-
-            let activeTeacherId = sessionAuth.profileId;
-            if (sessionData.profiles?.length) {
-                const tProf = sessionData.profiles.find(p => p.type === 'teacher' || p.profile_type === 'teacher');
-                activeTeacherId = tProf?.id || sessionData.profiles[0].id || sessionAuth.profileId;
-            }
-
-            const lastName = sessionData.last_name;
-            const fInitial = sessionData.first_name ? `${sessionData.first_name.charAt(0).toUpperCase()}.` : '';
-            const mInitial = sessionData.middle_name ? `${sessionData.middle_name.charAt(0).toUpperCase()}.` : '';
+            const activeTeacherId = sessionInfo.profileId || sessionAuth.profileId;
+            const lastName = sessionInfo.lastName;
+            const fInitial = sessionInfo.firstName ? `${sessionInfo.firstName.charAt(0).toUpperCase()}.` : '';
+            const mInitial = sessionInfo.middleName ? `${sessionInfo.middleName.charAt(0).toUpperCase()}.` : '';
             const genitiveFio = `${declineLastNameToGenitive(lastName)} ${fInitial} ${mInitial}`.trim();
 
-            updateStatus(`Поиск элемента ввода и автозаполнение (${lastName})...`);
-            const filterInput = await waitForElement('div[data-test-id="reportSubjectTeacherFilterSelectTeacher"] input, div[data-test-component="reportSubjectTeacherFilterSelectTeacher"] input');
-            if (!filterInput) throw new Error('Не найдено поле ввода учителя на странице.');
+            updateStatus('Загрузка групп и предметов учителя через API...');
+            const apiHeaders = {
+                "accept": "application/json",
+                "authorization": sessionAuth.token,
+                "profile-id": String(activeTeacherId),
+                "aid": String(aid),
+                "x-mes-hostid": "9",
+                "x-mes-roleid": "9",
+                "x-mes-subsystem": "teacherweb"
+            };
 
-            filterInput.focus();
-            setNativeInputValue(filterInput, lastName);
-            await sleep(500);
-
-            updateStatus('Поиск подсказки с ФИО учителя...');
-            const teacherTooltipUl = await waitForElement('div[role="tooltip"] ul', 5000);
-            if (!teacherTooltipUl) throw new Error('Всплывающий список с ФИО учителя не открылся.');
-
-            const targetTeacherLi = Array.from(teacherTooltipUl.querySelectorAll('li')).find(li => li.textContent.trim() === `${lastName} ${fInitial} ${mInitial}`.trim());
-            if (!targetTeacherLi) throw new Error(`В списке подсказок не найдена запись "${lastName} ${fInitial} ${mInitial}".`);
-
-            mouseClick(targetTeacherLi);
-            await sleep(600);
-
-            updateStatus('Открытие выпадающего списка предметов...');
-            const subjectSelectDiv = document.querySelector('div[data-test-id="reportSubjectTeacherFilterSelectSubject"]')
-                                  || document.querySelector('div[data-test-component="reportSubjectTeacherFilterSelectSubject"]')
-                                  || document.querySelector('div[data-test-id*="reportSubjectTeacherFilterSelect"]:not([data-test-id*="Teacher"])')
-                                  || document.querySelector('div[data-test-component*="reportSubjectTeacherFilterSelect"]:not([data-test-component*="Teacher"])');
-            if (!subjectSelectDiv) throw new Error('Не удалось обнаружить селектор выбора предмета.');
-
-            mouseClick(subjectSelectDiv.querySelector('.PHAz0X8vqxsX42Mh') || subjectSelectDiv);
-
-            updateStatus('Сканирование доступных дисциплин...');
-            const subjectTooltipUl = await waitForElement('div[role="tooltip"] ul', 5000);
-            if (!subjectTooltipUl) throw new Error('Список доступных предметов не открылся.');
-
-            const subjects = Array.from(subjectTooltipUl.querySelectorAll('li')).map(li => ({
-                id: (li.getAttribute('data-test-id') || li.getAttribute('data-test-component') || 'none').replace('option-', ''),
-                name: li.textContent.trim()
-            }));
-
-            if (!subjects.length) throw new Error('Список предметов пуст.');
-
-            const combinedReportsData = [];
-            const foundSubjectNames = [];
-
-            for (let i = 0; i < subjects.length; i++) {
-                const sub = subjects[i];
-                updateStatus(`Загрузка данных по предмету [${i + 1}/${subjects.length}]: "${sub.name}"...`);
-                const url = `${getApiBase()}/api/ej/report/teacher/v1/teachers_ext/json?academic_year_id=13&teachers_id=${activeTeacherId}&subject_id=${sub.id}`;
-
-                try {
-                    const data = await fetchReportWithFallback(url, activeTeacherId, sessionAuth.token);
-                    if (Array.isArray(data)) combinedReportsData.push(...data);
-                    if (!foundSubjectNames.includes(sub.name)) foundSubjectNames.push(sub.name);
-                } catch (err) { console.error(LOG_TAG, `Ошибка запроса для ${sub.name}:`, err); }
-                await sleep(200);
+            let tProfRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles/${activeTeacherId}?with_assigned_groups=true&with_replacement_groups=true&with_archived_groups=true`, { headers: apiHeaders });
+            let tProfObj = tProfRes.ok ? await tProfRes.json() : null;
+            if (!tProfObj?.assigned_group_ids && !tProfObj?.replacement_group_ids) {
+                const listRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles?ids=${activeTeacherId}&with_assigned_groups=true&with_replacement_groups=true&with_archived_groups=true`, { headers: apiHeaders });
+                if (listRes.ok) {
+                    const j = await listRes.json();
+                    tProfObj = Array.isArray(j) ? j[0] : (j?.teacher_profiles?.[0] || j?.data?.[0] || j);
+                }
             }
 
-            if (!combinedReportsData.length) throw new Error('Не удалось получить данные отчетов ни по одному предмету.');
+            const groupIds = [...new Set([
+                ...(tProfObj?.assigned_group_ids || []),
+                ...(tProfObj?.replacement_group_ids || []),
+                ...(tProfObj?.archived_group_ids || [])
+            ].map(Number).filter(Boolean))];
 
-            renderReportGeneratorPanel(bodyElement, combinedReportsData, genitiveFio, foundSubjectNames);
+            const groupsMap = new Map();
+            const pushGroups = gJson => {
+                const arr = Array.isArray(gJson) ? gJson : (gJson?.groups || gJson?.data || []);
+                arr.forEach(g => { if (g?.id) groupsMap.set(Number(g.id), g); });
+            };
+
+            const byTeacherUrl = `${getApiBase()}/api/ej/plan/teacher/v1/groups?academic_year_id=${aid}&teacher_ids=${activeTeacherId}&per_page=300`;
+            let tGrpRes = await fetch(byTeacherUrl, { headers: { ...apiHeaders, "x-mes-subsystem": "journalw" } });
+            if (!tGrpRes.ok) tGrpRes = await fetch(byTeacherUrl, { headers: apiHeaders });
+            if (tGrpRes.ok) pushGroups(await tGrpRes.json());
+
+            const missingIds = groupIds.filter(id => !groupsMap.has(id));
+            for (let i = 0; i < missingIds.length; i += 150) {
+                const chunk = missingIds.slice(i, i + 150);
+                const gUrl = `${getApiBase()}/api/ej/plan/teacher/v1/groups?academic_year_id=${aid}&group_ids=${chunk.join(',')}&per_page=300`;
+                let gRes = await fetch(gUrl, { headers: { ...apiHeaders, "x-mes-subsystem": "journalw" } });
+                if (!gRes.ok) gRes = await fetch(gUrl, { headers: apiHeaders });
+                if (gRes.ok) pushGroups(await gRes.json());
+            }
+
+            const subjectsMap = new Map();
+            groupsMap.forEach(g => {
+                if (g?.subject_id && !subjectsMap.has(String(g.subject_id))) {
+                    subjectsMap.set(String(g.subject_id), {
+                        id: String(g.subject_id),
+                        name: g.subject_name || g.subject?.name || 'Предмет'
+                    });
+                }
+            });
+            const subjects = Array.from(subjectsMap.values());
+            if (!subjects.length) throw new Error('Список предметов пуст.');
+
+            console.log('[МЭШ][SelfAnalysis][API] Найдены предметы учителя:', subjects);
+
+            const loadSubjectReport = async (selectedSubject) => {
+                bodyElement.innerHTML = `
+                    <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: #2e7d32; gap: 10px;">
+                        <div class="mshhlpr-loader-icon">⏳</div>
+                        <div id="mesh-analysis-loader-text" style="font-size: 15px; font-weight: 500;">Загрузка данных по предмету "${selectedSubject.name}"...</div>
+                    </div>`;
+
+                try {
+                    const url = `${getApiBase()}/api/ej/report/teacher/v1/teachers_ext/json?academic_year_id=${aid}&teachers_id=${activeTeacherId}&subject_id=${selectedSubject.id}`;
+                    const data = await fetchReportWithFallback(url, activeTeacherId, sessionAuth.token, aid);
+                    console.log('[МЭШ][SelfAnalysis][API] Отчёт по предмету:', {
+                        subject: selectedSubject.name,
+                        subjectId: selectedSubject.id,
+                        aid,
+                        records: Array.isArray(data) ? data.length : 0
+                    });
+
+                    if (!Array.isArray(data) || !data.length) {
+                        bodyElement.innerHTML = `
+                            <div style="text-align: center; color: #b45309; padding: 30px;">
+                                <div style="font-size: 32px; margin-bottom: 10px;">📭</div>
+                                <div style="font-size: 15px; font-weight: 700; margin-bottom: 8px;">По предмету «${selectedSubject.name}» сервер вернул пустой отчёт (0 записей).</div>
+                                ${subjects.length > 1 ? '<button id="mesh-sa-back-btn" class="mshhlpr-btn mshhlpr-btn-success" style="margin-top: 10px;">Выбрать другой предмет</button>' : ''}
+                            </div>`;
+                        bodyElement.querySelector('#mesh-sa-back-btn')?.addEventListener('click', showSubjectPicker);
+                        return;
+                    }
+
+                    let yearLabel = '';
+                    if (typeof getMeshAcademicYears === 'function') {
+                        const years = await getMeshAcademicYears().catch(() => []);
+                        const hit = (years || []).find(y => String(y.id) === String(aid));
+                        if (hit?.name) yearLabel = String(hit.name).replace('-', '–');
+                    }
+
+                    renderReportGeneratorPanel(bodyElement, data, genitiveFio, [selectedSubject.name], yearLabel);
+                } catch (err) {
+                    console.error(LOG_TAG, `Ошибка запроса для ${selectedSubject.name}:`, err);
+                    bodyElement.innerHTML = `
+                        <div style="text-align: center; color: #e74c3c; padding: 20px;">
+                            <div style="font-size: 32px; margin-bottom: 10px;">❌ Ошибка загрузки</div>
+                            <div style="font-size: 14px; line-height: 1.5; font-family: monospace; background: #fdf2f2; padding: 10px; border-radius: 6px; text-align: left; margin-bottom: 15px;">${err.message}</div>
+                            <button class="mshhlpr-btn mshhlpr-btn-danger" onclick="location.reload()">Обновить страницу</button>
+                        </div>`;
+                }
+            };
+
+            function showSubjectPicker() {
+                bodyElement.innerHTML = `
+                    <div style="max-width: 460px; margin: 30px auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 22px; box-shadow: 0 4px 16px rgba(0,0,0,0.06); display: flex; flex-direction: column; gap: 14px;">
+                        <div style="font-size: 16px; font-weight: 700; color: #1e293b; text-align: center;">
+                            По какому из предметов нужно сделать самоанализ?
+                        </div>
+                        <select id="mesh-sa-subject-select" class="mshhlpr-select" style="width: 100%; height: 38px; font-size: 14px;">
+                            ${subjects.map(s => `<option value="${s.id}">${s.name}</option>`).join('')}
+                        </select>
+                        <button id="mesh-sa-continue-btn" class="mshhlpr-btn mshhlpr-btn-success mshhlpr-btn-full" style="height: 38px; font-size: 14px; font-weight: 700;">
+                            Продолжить
+                        </button>
+                    </div>`;
+
+                bodyElement.querySelector('#mesh-sa-continue-btn').onclick = () => {
+                    const selId = bodyElement.querySelector('#mesh-sa-subject-select')?.value;
+                    const selectedSubject = subjects.find(s => String(s.id) === String(selId)) || subjects[0];
+                    loadSubjectReport(selectedSubject);
+                };
+            }
+
+            if (subjects.length === 1) {
+                console.log('[МЭШ][SelfAnalysis][API] Найден только 1 предмет, пропускаем выбор и загружаем отчет:', subjects[0]);
+                await loadSubjectReport(subjects[0]);
+            } else {
+                showSubjectPicker();
+            }
 
         } catch (e) {
             console.error(LOG_TAG, 'Ошибка процесса:', e);
@@ -202,8 +259,8 @@ window.initSelfAnalysis = function () {
 
     // === ПАНЕЛЬ НАСТРОЙКИ ФОРМЫ ===
 
-    function renderReportGeneratorPanel(container, rawReportData, genitiveFio, subjectNames) {
-        const academicYear = calculateAcademicYear();
+    function renderReportGeneratorPanel(container, rawReportData, genitiveFio, subjectNames, yearLabel = '') {
+        const academicYear = yearLabel || calculateAcademicYear();
         const defaultSubjectGenitive = declineSubjectList(subjectNames);
 
         const fieldsHtml = CRITERIA_CONFIG.map(f => `
@@ -344,77 +401,42 @@ window.initSelfAnalysis = function () {
             <tr><td class="cell-left">6. Платные образовательные услуги</td><td colspan="${targetPeriods.length + 3}" class="cell-left">${c.oth6.replace(/\n/g, '<br>')}</td></tr>
         `;
 
+        const thAttr = format === 'pdf' ? ' style="background-color: #f5f5f5;"' : ' style="background:#f5f5f5;"';
+        const subHdr = targetPeriods.map(p => `<th${format === 'pdf' ? ' style="white-space: nowrap; width: 1%; padding: 2px 3px;"' : ' style="background:#f5f5f5;"'}>${format === 'pdf' ? '' : '<b>'}${p === "Год" ? "Год" : `${p} ${opts.periodType}`}${format === 'pdf' ? '' : '</b>'}</th>`).join('');
+        const bodyHtml = `
+            <h1>Самоанализ деятельности</h1>
+            <p style="${format === 'pdf' ? 'font-size: 14px; font-weight: bold;' : 'text-align: center; font-weight: bold; margin-bottom: 20px;'}">${opts.finalTitle}</p>
+            ${format === 'pdf' ? '<button class="btn-print" onclick="window.print()">🖨️ Напечатать отчет / Сохранить в PDF</button></div>' : ''}
+            <div style="font-weight: bold; font-size: ${format === 'pdf' ? '14px' : '12pt'}; margin-bottom: 5px;">Таблица 1.</div>
+            <table${format === 'pdf' ? '' : ' border="1"'}><tbody>
+                <tr><th rowspan="2" style="width:15%${format === 'pdf' ? '' : '; background:#f5f5f5'}">Критерии</th><th rowspan="2" style="width:20%${format === 'pdf' ? '' : '; background:#f5f5f5'}">Показатели</th><th colspan="${targetPeriods.length + 3}"${thAttr}>Выполненная работа</th></tr>
+                <tr><th${format === 'pdf' ? ' style="white-space: nowrap; width: 1%; padding: 2px 3px;"' : thAttr}>Предмет</th><th${format === 'pdf' ? ' style="white-space: nowrap; width: 1%; padding: 2px 3px;"' : thAttr}>Класс</th>${subHdr}<th${format === 'pdf' ? ' style="padding: 2px 4px;"' : thAttr}>Динамика</th></tr>
+                ${tableRowsHtml}
+            </tbody></table>`;
+
         if (format === 'pdf') {
-            const html = `
-            <html><head><title></title><style>
-                /* margin: 0 полностью отключает системную дату, заголовок и about:blank */
+            const html = `<html><head><title></title><style>
                 @page { size: portrait; margin: 0; }
                 body { font-family: 'Times New Roman', serif; padding: 15mm 10mm; margin: 0; color: #000; line-height: 1.4; box-sizing: border-box; }
-                .header { text-align: center; margin-bottom: 25px; }
-                .header h1 { font-size: 16px; text-transform: uppercase; font-weight: bold; margin: 0 0 5px 0; }
+                .header { text-align: center; margin-bottom: 25px; } .header h1 { font-size: 16px; text-transform: uppercase; font-weight: bold; margin: 0 0 5px 0; }
                 .btn-print { background: #2e7d32; color: white; border: none; padding: 10px 25px; cursor: pointer; border-radius: 5px; font-size: 15px; font-weight: bold; margin-top: 15px; }
                 table { width: 100%; border-collapse: collapse; text-align: center; font-size: 12.5px; margin-top: 12px; line-height: 1.15; }
-                th, td { border: 1px solid #000; padding: 2px 3px; vertical-align: middle; }
-                th { background-color: #f5f5f5; font-weight: bold; -webkit-print-color-adjust: exact; }
+                th, td { border: 1px solid #000; padding: 2px 3px; vertical-align: middle; } th { background-color: #f5f5f5; font-weight: bold; -webkit-print-color-adjust: exact; }
                 .cell-left { text-align: left; }
-                @media print { 
-                    .btn-print, .print-note { display: none !important; } 
-                    body { padding: 15mm 10mm !important; } 
-                }
-            </style></head><body>
-                <div class="header">
-                    <h1>Самоанализ деятельности</h1>
-                    <p style="font-size: 14px; font-weight: bold;">${opts.finalTitle}</p>
-                    <button class="btn-print" onclick="window.print()">🖨️ Напечатать отчет / Сохранить в PDF</button>
-                </div>
-                <div style="font-weight: bold; font-size: 14px; margin-bottom: 5px;">Таблица 1.</div>
-                <table>
-                    <tbody>
-                        <tr><th rowspan="2" style="width:15%">Критерии</th><th rowspan="2" style="width:20%">Показатели</th><th colspan="${targetPeriods.length + 3}">Выполненная работа</th></tr>
-                        <tr><th style="white-space: nowrap; width: 1%; padding: 2px 3px;">Предмет</th><th style="white-space: nowrap; width: 1%; padding: 2px 3px;">Класс</th>${subHeadersHtml}<th style="padding: 2px 4px;">Динамика</th></tr>
-                        ${tableRowsHtml}
-                    </tbody>
-                </table>
-                <div class="print-note" style="font-size:12px;color:#555;margin-top:25px;">ℹ️ В окне печати выберите <b>«Сохранить как PDF»</b>.</div>
-            </body></html>`;
-
+                @media print { .btn-print, .print-note { display: none !important; } body { padding: 15mm 10mm !important; } }
+            </style></head><body><div class="header">${bodyHtml}<div class="print-note" style="font-size:12px;color:#555;margin-top:25px;">ℹ️ В окне печати выберите <b>«Сохранить как PDF»</b>.</div></body></html>`;
             const win = window.open('', '_blank');
             if (win) { win.document.write(html); win.document.close(); }
             else alert('Разрешите всплывающие окна для портала МЭШ.');
         } else {
-            const docSource = `
-                <html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
-                <head><title>Самоанализ</title><style>
-                    @page Section1 { size: 841.9pt 595.3pt; margin: 36.0pt; }
-                    div.Section1 { page: Section1; }
-                    body { font-family: 'Times New Roman', serif; font-size: 11pt; color: #000000; }
-                    h1 { font-size: 15pt; text-align: center; text-transform: uppercase; font-weight: bold; margin: 0 0 5px 0; }
-                    table { border-collapse: collapse; width: 100%; border: 1px solid #000; }
-                    th, td { border: 1px solid #000; padding: 6px; font-size: 10pt; vertical-align: middle; }
-                    .cell-left { text-align: left; }
-                </style></head>
-                <body><div class="Section1">
-                    <h1>Самоанализ деятельности</h1>
-                    <p style="text-align: center; font-weight: bold; margin-bottom: 20px;">${opts.finalTitle}</p>
-                    <div style="font-weight: bold; font-size: 12pt; margin-bottom: 5px;">Таблица 1.</div>
-                    <table border="1">
-                        <tbody>
-                            <tr><th rowspan="2" style="width:15%; background:#f5f5f5;"><b>Критерии</b></th><th rowspan="2" style="width:20%; background:#f5f5f5;"><b>Показатели</b></th><th colspan="${targetPeriods.length + 3}" style="background:#f5f5f5;"><b>Выполненная работа</b></th></tr>
-                            <tr><th style="background:#f5f5f5;"><b>Предмет</b></th><th style="background:#f5f5f5;"><b>Класс</b></th>${subHeadersHtml}<th style="background:#f5f5f5;"><b>Динамика</b></th></tr>
-                            ${tableRowsHtml}
-                        </tbody>
-                    </table>
-                </div></body></html>
-            `;
-
+            const docSource = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'><head><title>Самоанализ</title><style>
+                @page Section1 { size: 841.9pt 595.3pt; margin: 36.0pt; } div.Section1 { page: Section1; }
+                body { font-family: 'Times New Roman', serif; font-size: 11pt; color: #000000; } h1 { font-size: 15pt; text-align: center; text-transform: uppercase; font-weight: bold; margin: 0 0 5px 0; }
+                table { border-collapse: collapse; width: 100%; border: 1px solid #000; } th, td { border: 1px solid #000; padding: 6px; font-size: 10pt; vertical-align: middle; } .cell-left { text-align: left; }
+            </style></head><body><div class="Section1">${bodyHtml}</div></body></html>`;
             const blob = new Blob(['\ufeff' + docSource], { type: 'application/msword' });
-            const cleanSub = opts.finalSubject.replace(/[\\/?*[\]]/g, '').substring(0, 30);
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = `Самоанализ_${cleanSub}_${opts.finalYear}.doc`;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
+            const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `Самоанализ_${opts.finalSubject.replace(/[\\/?*[\]]/g, '').substring(0, 30)}_${opts.finalYear}.doc` });
+            document.body.appendChild(a); a.click(); document.body.removeChild(a);
         }
     }
 
@@ -493,52 +515,17 @@ window.initSelfAnalysis = function () {
     // === УТИЛИТЫ ===
 
     function declineLastNameToGenitive(l) {
-    if (!l) return '';
-    const low = l.toLowerCase();
-
-    // 1. Несклоняемые фамилии (на -о, -их, -ых, -аго, -ово, -э, -и, -у, -ю)
-    // Примеры: Глушко, Шевченко, Черных, Дурново, Данте
-    if (/(о|их|ых|аго|ово|э|и|у|ю)$/i.test(low)) {
-        return l;
+        if (!l) return '';
+        const low = l.toLowerCase();
+        if (/(о|их|ых|аго|ово|э|и|у|ю)$/i.test(low)) return l;
+        if (low.endsWith('ая')) return l.slice(0, -2) + 'ой';
+        if (low.endsWith('ий') || low.endsWith('ый')) return l.slice(0, -2) + 'ого';
+        if (low.endsWith('ов') || low.endsWith('ев') || low.endsWith('ин')) return l + 'а';
+        if (low.endsWith('ова') || low.endsWith('ева') || low.endsWith('ина')) return l.slice(0, -1) + 'ой';
+        if (low.endsWith('ка') || low.endsWith('га') || low.endsWith('ха')) return l.slice(0, -1) + 'и';
+        if (low.endsWith('а') || low.endsWith('я')) return l.slice(0, -1) + 'ы';
+        return /[бвгджзклмнпрстфхцчшщ]$/i.test(low) ? l + 'а' : l;
     }
-
-    // 2. Женские фамилии на -ая (Маковская -> Маковской, Заречная -> Заречной)
-    if (low.endsWith('ая')) {
-        return l.slice(0, -2) + 'ой';
-    }
-
-    // 3. Мужские фамилии на -ий, -ый (Маковский -> Маковского, Белый -> Белого)
-    if (low.endsWith('ий') || low.endsWith('ый')) {
-        return l.slice(0, -2) + 'ого';
-    }
-
-    // 4. Мужские фамилии на -ов, -ев, -ин (Иванов -> Иванова)
-    if (low.endsWith('ов') || low.endsWith('ев') || low.endsWith('ин')) {
-        return l + 'а';
-    }
-
-    // 5. Женские фамилии на -ова, -ева, -ина (Иванова -> Ивановой)
-    if (low.endsWith('ова') || low.endsWith('ева') || low.endsWith('ина')) {
-        return l.slice(0, -1) + 'ой';
-    }
-
-    // 6. Фамилии на -ка, -га, -ха (Смолка -> Смолки, Белошапка -> Белошапки)
-    if (low.endsWith('ка') || low.endsWith('га') || low.endsWith('ха')) {
-        return l.slice(0, -1) + 'и';
-    }
-
-    // 7. Другие фамилии на -а, -я (Кучма -> Кучмы, Глоба -> Глобы)
-    if (low.endsWith('а') || low.endsWith('я')) {
-        return l.slice(0, -1) + 'ы';
-    }
-
-    // 8. Мужские фамилии на согласную (Шевчук -> Шевчука, Мицкевич -> Мицкевича)
-    if (/[бвгджзклмнпрстфхцчшщ]$/i.test(low)) {
-        return l + 'а';
-    }
-
-    return l;
-}
     function declineSingleSubjectToGenitive(rawName) {
         if (!rawName) return 'предмета';
         const s = rawName.trim().toLowerCase();
@@ -627,29 +614,15 @@ window.initSelfAnalysis = function () {
         return numA !== null ? -1 : numB !== null ? 1 : a.localeCompare(b);
     }
 
-    async function fetchReportWithFallback(url, activeTeacherId, token) {
+    async function fetchReportWithFallback(url, activeTeacherId, token, aid) {
         let lastErr = null;
         for (const sub of ['teacherweb', 'journalsw', 'journalw']) {
             try {
-                const res = await fetch(url, { method: "GET", headers: { "accept": "*/*", "aid": "13", "authorization": token, "profile-id": String(activeTeacherId), "x-mes-hostid": "9", "x-mes-roleid": "9", "x-mes-subsystem": sub } });
+                const res = await fetch(url, { method: "GET", headers: { "accept": "*/*", "aid": String(aid), "authorization": token, "profile-id": String(activeTeacherId), "x-mes-hostid": "9", "x-mes-roleid": "9", "x-mes-subsystem": sub } });
                 if (res.ok) return await res.json();
             } catch (e) { lastErr = e; }
         }
         throw lastErr || new Error('Ошибка сети при запросе отчета.');
-    }
-
-    function mouseClick(el) {
-        if (!el) return;
-        el.scrollIntoView({ block: 'center', inline: 'center' });
-        ['mousedown', 'mouseup', 'click'].forEach(ev => el.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window, button: 0 })));
-    }
-
-    function setNativeInputValue(input, value) {
-        const valueSetter = Object.getOwnPropertyDescriptor(input.__proto__, 'value').set;
-        const prototypeValueSetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set;
-        (valueSetter && valueSetter !== prototypeValueSetter ? prototypeValueSetter : valueSetter).call(input, value);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
     let isScheduled = false;

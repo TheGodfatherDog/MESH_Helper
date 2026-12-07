@@ -1,31 +1,4 @@
-/**
- * =============================================================================
- * Файл: scripts/projectsConfig.js
- * Назначение: Реестр поддерживаемых образовательных платформ и регионов
- *            (МЭШ, Моя Школа Московской области и других субъектов РФ).
- * =============================================================================
- * 
- * 📌 КАК ДОБАВИТЬ НОВЫЙ ПРОЕКТ ИЛИ РЕГИОН:
- * 
- * Чтобы расширение заработало на новом портале:
- * 1. Добавьте объект проекта в массив MESH_PROJECTS ниже:
- *    {
- *        id: 'region_code',                         // Уникальный ID
- *        name: 'Моя Школа (Ваш регион)',            // Название для интерфейса
- *        domain: 'myschool.your-region.ru',         // Основной домен сайта
- *        apiBase: 'https://myschool.your-region.ru' // Базовый URL для API (обычно совпадает с доменом)
- *    },
- * 
- * 2. Если домен не подходит под общие маски в manifest.json (*.mos.ru, *.mosreg.ru),
- *    добавьте его в manifest.json в разделы:
- *    - "content_scripts" -> "matches"
- *    - "host_permissions"
- *    - "web_accessible_resources" -> "matches"
- * 
- * Все API-запросы, перехват сессионных токенов и интерфейсные скрипты подхватят
- * новый домен автоматически!
- * =============================================================================
- */
+// scripts/projectsConfig.js — Реестр платформ и общие API-утилиты МЭШ / Моя Школа
 
 (function (global) {
     'use strict';
@@ -254,33 +227,14 @@
 
                 const data = await chrome.storage.session.get(keys);
                 for (const p of prefixes) {
-                    const tKey = p ? `token_${p}` : 'currentBearerToken';
-                    if (data[tKey]) {
-                        token = data[tKey];
-                        profileId = data[p ? `profileId_${p}` : 'currentProfileId'] || '';
-                        aid = data[p ? `aid_${p}` : 'currentAid'] || '';
-                        break;
-                    }
+                    if (!token && data[p ? `token_${p}` : 'currentBearerToken']) token = data[p ? `token_${p}` : 'currentBearerToken'];
+                    if (!profileId && data[p ? `profileId_${p}` : 'currentProfileId']) profileId = data[p ? `profileId_${p}` : 'currentProfileId'];
+                    if (!aid && data[p ? `aid_${p}` : 'currentAid']) aid = data[p ? `aid_${p}` : 'currentAid'];
+                    if (token && profileId && aid) break;
                 }
             }
         } catch (e) {
             console.warn('[МЭШ][projectsConfig] Ошибка чтения chrome.storage.session:', e);
-        }
-
-        if (!token && typeof window !== 'undefined') {
-            try {
-                for (const st of [window.sessionStorage, window.localStorage]) {
-                    if (token || !st) continue;
-                    for (let i = 0; i < st.length; i++) {
-                        const k = st.key(i), v = st.getItem(k);
-                        if (!token && /token|auth|bearer|jwt/i.test(k) && typeof v === 'string' && v.length > 25 && !v.startsWith('{')) {
-                            token = v.replace(/^Bearer\s+/i, '').replace(/^"|"$/g, '');
-                        }
-                        if (!profileId && /profile/i.test(k) && /\d+/.test(v)) profileId = v.match(/\d+/)?.[0] || '';
-                        if (!aid && /aid|academic_year/i.test(k) && /\d+/.test(v)) aid = v.match(/\d+/)?.[0] || '';
-                    }
-                }
-            } catch (e) {}
         }
 
         return {
@@ -311,9 +265,426 @@
         return storageData?.activeTeacher || '';
     }
 
-    // Инициализируем получение tabId в контексте контентного скрипта
+    // === КЭШИ И ЦЕНТРАЛИЗОВАННОЕ ОПРЕДЕЛЕНИЕ УЧЕБНОГО ГОДА / ПОРОГОВ ОКРУГЛЕНИЯ ===
+    const sessionInfoCache = new Map();
+    const sessionInfoInFlight = new Map();
+    const academicYearsCache = new Map();
+    const academicYearsInFlight = new Map();
+    const roundingCache = new Map();
+    const roundingInFlight = new Map();
+    const roundingLoggedKeys = new Set();
+    let lastLoggedAid = '';
+
+    const DEFAULT_ROUNDING = Object.freeze({
+        min3: 2.51,
+        min4: 3.51,
+        min5: 4.51,
+        max2: 2.50,
+        max3: 3.50,
+        max4: 4.50,
+        raw3: 2.5,
+        raw4: 3.5,
+        raw5: 4.5,
+        isFallback: true
+    });
+
+    function memoAsync(cache, inFlight, key, fn) {
+        if (cache.has(key)) return Promise.resolve(cache.get(key));
+        if (inFlight.has(key)) return inFlight.get(key);
+        const p = Promise.resolve().then(fn).then(val => {
+            if (val !== null && val !== undefined && (!Array.isArray(val) || val.length > 0)) cache.set(key, val);
+            return val;
+        }).finally(() => inFlight.delete(key));
+        inFlight.set(key, p);
+        return p;
+    }
+
+    async function getMeshSessionInfo(opts = {}) {
+        const apiBase = (opts.apiBase || getMeshApiBase()).replace(/\/$/, '');
+        let token = opts.token || '', profileId = opts.profileId || '';
+        if (!token) {
+            const auth = await getMeshAuthSession();
+            token = auth?.token || '';
+            if (!profileId) profileId = auth?.profileId || '';
+        }
+        if (!token) return null;
+
+        return memoAsync(sessionInfoCache, sessionInfoInFlight, `${apiBase}|${token.slice(-16)}`, async () => {
+            try {
+                const res = await fetch(`${apiBase}/api/ej/acl/v1/sessions`, {
+                    method: 'POST',
+                    headers: {
+                        accept: 'application/json',
+                        'content-type': 'application/json',
+                        authorization: `Bearer ${token}`,
+                        ...(profileId ? { 'profile-id': String(profileId) } : {}),
+                        'x-mes-subsystem': 'teacherweb',
+                        'x-mes-hostid': '9',
+                        'x-mes-roleid': '9'
+                    },
+                    body: JSON.stringify({ auth_token: token })
+                });
+                if (!res.ok) return null;
+                const d = await res.json();
+                const t = d.profiles?.find(pr => pr.type === 'teacher' || pr.profile_type === 'teacher') || d.profiles?.[0];
+                return {
+                    raw: d,
+                    profileId: String(t?.id || t?.profile_id || d.profile_id || profileId || ''),
+                    schoolId: t?.school_id || t?.organization_id || d.school_id || null,
+                    organizationId: t?.organization_id || d.organization_id || null,
+                    rawSchoolId: t?.school_id || d.school_id || null,
+                    lastName: d.last_name || '',
+                    firstName: d.first_name || '',
+                    middleName: d.middle_name || ''
+                };
+            } catch (e) { return null; }
+        });
+    }
+
+    async function getMeshAcademicYears(opts = {}) {
+        const apiBase = (opts.apiBase || getMeshApiBase()).replace(/\/$/, '');
+        return memoAsync(academicYearsCache, academicYearsInFlight, apiBase, async () => {
+            const storageKey = `mesh_academic_years_${apiBase}`;
+            try {
+                if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+                    const stored = await chrome.storage.session.get(storageKey);
+                    if (Array.isArray(stored?.[storageKey]) && stored[storageKey].length > 0) return stored[storageKey];
+                }
+            } catch (e) {}
+
+            let token = opts.token || '', profileId = opts.profileId || '';
+            if (!token) {
+                const auth = await getMeshAuthSession();
+                token = auth?.token || '';
+                if (!profileId) profileId = auth?.profileId || '';
+            }
+            if (!token) return [];
+
+            try {
+                // ВАЖНО (API.md 0.2): на /academic_years НЕЛЬЗЯ передавать заголовок aid
+                const res = await fetch(`${apiBase}/api/ej/core/teacher/v1/academic_years`, {
+                    headers: {
+                        authorization: `Bearer ${token}`,
+                        ...(profileId ? { 'profile-id': String(profileId) } : {}),
+                        'x-mes-subsystem': 'teacherweb', 'x-mes-hostid': '9', 'x-mes-roleid': '9', accept: 'application/json'
+                    }
+                });
+                if (!res.ok) return [];
+                const data = await res.json();
+                const list = Array.isArray(data) ? data : (data?.academic_years || data?.data || []);
+                if (list.length > 0 && typeof chrome !== 'undefined' && chrome.storage?.session) {
+                    chrome.storage.session.set({ [storageKey]: list }).catch(() => {});
+                }
+                return list;
+            } catch (e) { return []; }
+        });
+    }
+
+    async function resolveMeshAcademicYearId(preferredAid, opts = {}) {
+        const validAid = v => {
+            const s = String(v ?? '').trim();
+            const n = Number(s);
+            return /^\d+$/.test(s) && n > 0 && n < 1000 ? s : '';
+        };
+
+        const years = await getMeshAcademicYears(opts);
+        const findYear = id => (years || []).find(y => String(y.id) === String(id)) || null;
+
+        let aid = '';
+        let yearName = '';
+        let source = '';
+
+        // Приоритет 1: URL страницы (если id есть в справочнике)
+        if (typeof window !== 'undefined' && window.location?.search) {
+            const urlAid = validAid(new URLSearchParams(window.location.search).get('academic_year_id'));
+            const hit = urlAid ? findYear(urlAid) : null;
+            if (hit) {
+                aid = String(hit.id);
+                yearName = hit.name || '';
+                source = 'url_query';
+            }
+        }
+
+        // Приоритет 2: Селектор года в левом меню МЭШ (сравнение пары 4-значных чисел 20xx)
+        if (!aid && typeof document !== 'undefined') {
+            const selEl = document.querySelector('[data-test-id="selectAcademicYear"], [data-test-component="selectAcademicYear"]');
+            const rawText = (selEl?.textContent || selEl?.value || '').trim();
+            const nums = rawText.match(/20\d{2}/g);
+            if (nums && nums.length >= 2) {
+                const [y1, y2] = nums;
+                const hit = years.find(y => {
+                    const yn = String(y.name || '').match(/20\d{2}/g);
+                    return yn && yn.length >= 2 && yn[0] === y1 && yn[1] === y2;
+                });
+                if (hit?.id) {
+                    aid = String(hit.id);
+                    yearName = hit.name || '';
+                    source = 'dom_selector';
+                }
+            }
+        }
+
+        // Приоритет 3: Последний сетевой запрос самой страницы МЭШ к /api/ej/
+        if (!aid && typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+            try {
+                const entries = performance.getEntriesByType('resource');
+                for (let i = entries.length - 1; i >= 0; i--) {
+                    const name = entries[i]?.name || '';
+                    if (!name.includes('/api/ej/')) continue;
+                    const m = name.match(/[?&]academic_year_id=(\d+)/);
+                    const pAid = m ? validAid(m[1]) : '';
+                    const hit = pAid ? findYear(pAid) : null;
+                    if (hit) {
+                        aid = String(hit.id);
+                        yearName = hit.name || '';
+                        source = 'performance_resource';
+                        break;
+                    }
+                }
+            } catch (e) {}
+        }
+
+        // Приоритет 4: Текущий учебный год из API
+        if (!aid) {
+            const cur = years.find(y => y.current_year === true || y.current_year === 'true');
+            if (cur?.id) {
+                aid = String(cur.id);
+                yearName = cur.name || '';
+                source = 'api_current_year';
+            }
+        }
+
+        // Приоритет 5: Fallback (preferredAid только если есть в списке /academic_years, иначе "14")
+        if (!aid) {
+            const pref = validAid(preferredAid);
+            const hit = pref ? findYear(pref) : null;
+            if (hit) {
+                aid = String(hit.id);
+                yearName = hit.name || '';
+                source = 'preferred_aid';
+            } else {
+                aid = '14';
+                yearName = findYear('14')?.name || '';
+                source = 'fallback';
+            }
+        }
+
+        if (String(aid) !== lastLoggedAid) {
+            lastLoggedAid = String(aid);
+            console.log('[МЭШ][projectsConfig][API] Активный учебный год (aid):', { aid: String(aid), yearName, source });
+        }
+
+        return String(aid);
+    }
+
+    function normalizeRoundingLimits(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        const arr = Array.isArray(raw) ? raw : (Array.isArray(raw.data) ? raw.data : null);
+        const item = arr ? (arr.find(x => x && (x.rounding_limits_for_final_marks_response || x.rounding_limits_for_final_marks || x.rounding_limits_for_estimates_for_3 !== undefined)) || arr[0]) : (raw.data || raw);
+        const r = item?.rounding_limits_for_final_marks_response || item?.rounding_limits_for_final_marks || item;
+        const l3 = Number(r?.rounding_limits_for_estimates_for_3), l4 = Number(r?.rounding_limits_for_estimates_for_4), l5 = Number(r?.rounding_limits_for_estimates_for_5);
+        if (!Number.isFinite(l3) || !Number.isFinite(l4) || !Number.isFinite(l5) || !(l3 > 1 && l3 < l4 && l4 < l5 && l5 < 5)) return null;
+        const f = lim => Math.abs((lim * 10) % 10 - 5) < 1e-6
+            ? { min: Number((lim + 0.01).toFixed(2)), max: Number(lim.toFixed(2)) }
+            : { min: Number(lim.toFixed(2)), max: Number((lim - 0.01).toFixed(2)) };
+        const [t3, t4, t5] = [f(l3), f(l4), f(l5)];
+        return { min3: t3.min, min4: t4.min, min5: t5.min, max2: t3.max, max3: t4.max, max4: t5.max, raw3: l3, raw4: l4, raw5: l5, isFallback: false };
+    }
+
+    async function getMeshSchoolRounding(schoolId, aid, opts = {}) {
+        const effectiveAid = await resolveMeshAcademicYearId(aid, opts);
+        const info = await getMeshSessionInfo(opts);
+        const orgIds = [...new Set([schoolId, info?.organizationId, info?.schoolId, info?.rawSchoolId].filter(Boolean).map(String))];
+        if (!orgIds.length) {
+            const fbKey = `no_school_${effectiveAid}`;
+            if (!roundingLoggedKeys.has(fbKey)) {
+                roundingLoggedKeys.add(fbKey);
+                console.log('[МЭШ][Rounding][FALLBACK] Настройки округления школы не заданы, используются стандартные пороги (2.50 / 3.50 / 4.50)');
+            }
+            return DEFAULT_ROUNDING;
+        }
+
+        const cacheKey = `${orgIds[0]}_${effectiveAid}`;
+        return memoAsync(roundingCache, roundingInFlight, cacheKey, async () => {
+            const apiBase = (opts.apiBase || getMeshApiBase()).replace(/\/$/, '');
+            let token = opts.token || '', profileId = opts.profileId || info?.profileId || '';
+            if (!token) {
+                const auth = await getMeshAuthSession();
+                token = auth?.token || '';
+                if (!profileId) profileId = auth?.profileId || '';
+            }
+            if (!token) return DEFAULT_ROUNDING;
+
+            for (const orgId of orgIds) {
+                for (const sub of ['teacherweb', 'teachermp', 'journalw']) {
+                    try {
+                        const res = await fetch(`${apiBase}/api/ej/core/teacher/v1/school_settings/get_setting?organization_id=${orgId}&academic_year_id=${effectiveAid}`, {
+                            headers: {
+                                authorization: `Bearer ${token}`, ...(profileId ? { 'profile-id': String(profileId) } : {}),
+                                aid: String(effectiveAid), 'x-mes-subsystem': sub, 'x-mes-hostid': '9', 'x-mes-roleid': '9', accept: 'application/json'
+                            }
+                        });
+                        if (res.ok) {
+                            const normalized = normalizeRoundingLimits(await res.json());
+                            if (normalized) {
+                                if (!roundingLoggedKeys.has(cacheKey)) {
+                                    roundingLoggedKeys.add(cacheKey);
+                                    console.log('[МЭШ][Rounding][API] Пороги округления загружены из настроек школы:', normalized);
+                                }
+                                return normalized;
+                            }
+                        }
+                    } catch (e) {}
+                }
+            }
+
+            if (!roundingLoggedKeys.has(cacheKey)) {
+                roundingLoggedKeys.add(cacheKey);
+                console.log('[МЭШ][Rounding][FALLBACK] Настройки округления школы не заданы, используются стандартные пороги (2.50 / 3.50 / 4.50)');
+            }
+            return DEFAULT_ROUNDING;
+        });
+    }
+
+    function getMeshMarkThresholds(limits) {
+        if (limits && Number.isFinite(limits.min3) && Number.isFinite(limits.min4) && Number.isFinite(limits.min5)) {
+            return limits;
+        }
+        return DEFAULT_ROUNDING;
+    }
+
+    function roundMeshMark(avg, limits) {
+        if (avg === null || avg === undefined || Number.isNaN(Number(avg))) return null;
+        const t = getMeshMarkThresholds(limits);
+        const v = Number(Number(avg).toFixed(2));
+        if (v >= t.min5) return 5;
+        if (v >= t.min4) return 4;
+        if (v >= t.min3) return 3;
+        return 2;
+    }
+
+    // Инициализируем получение tabId и отслеживание переключения учебного года в контентном скрипте
     if (typeof window !== 'undefined') {
         getMeshTabId().catch(() => {});
+        if (typeof document !== 'undefined') {
+            let lastYearSelectorText = '';
+            document.addEventListener('click', () => {
+                setTimeout(() => {
+                    const el = document.querySelector('[data-test-id="selectAcademicYear"], [data-test-component="selectAcademicYear"]');
+                    const txt = (el?.textContent || el?.value || '').trim();
+                    if (txt && txt !== lastYearSelectorText) {
+                        lastYearSelectorText = txt;
+                        resolveMeshAcademicYearId().catch(() => {});
+                    }
+                }, 350);
+            }, true);
+        }
+    }
+
+    const MESH_SUPS = { 1: '', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
+    const getMeshSup = w => MESH_SUPS[w] ?? `^${w}`;
+
+    function normMeshIsoDate(raw) {
+        if (!raw) return '';
+        const p2 = n => String(n).padStart(2, '0');
+        if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? '' : `${raw.getFullYear()}-${p2(raw.getMonth() + 1)}-${p2(raw.getDate())}`;
+        if (Array.isArray(raw) && raw.length >= 3) return `${raw[0]}-${p2(raw[1])}-${p2(raw[2])}`;
+        const s = String(raw).trim();
+        const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+        const ru = s.match(/^(\d{2})\.(\d{2})\.(\d{4})/);
+        return ru ? `${ru[3]}-${ru[2]}-${ru[1]}` : '';
+    }
+
+    function getMeshMarkColor(avg, limits) {
+        if (avg === null || avg === undefined || Number.isNaN(Number(avg))) return { bg: '#f1f5f9', color: '#64748b', border: '#e2e8f0', text: '—' };
+        const n = Number(avg), m = roundMeshMark(n, limits), text = n.toFixed(2);
+        if (m === 5) return { bg: '#dcfce7', color: '#15803d', border: '#bbf7d0', text };
+        if (m === 4) return { bg: '#e0f2fe', color: '#0369a1', border: '#bae6fd', text };
+        if (m === 3) return { bg: '#fef3c7', color: '#b45309', border: '#fde68a', text };
+        return { bg: '#fee2e2', color: '#b91c1c', border: '#fecaca', text };
+    }
+
+    const MESH_PERIOD_META = {
+        quarter:   { kind: 'quarter',   singular: 'четверть',  plural: 'четверти',  short: 'ч.',   genitive: 'за четверть' },
+        trimester: { kind: 'trimester', singular: 'триместр',  plural: 'триместры', short: 'тр.',  genitive: 'за триместр' },
+        halfyear:  { kind: 'halfyear',  singular: 'полугодие', plural: 'полугодия', short: 'п/г',  genitive: 'за полугодие' },
+        module:    { kind: 'module',    singular: 'модуль',    plural: 'модули',    short: 'мод.', genitive: 'за модуль' }
+    };
+
+    function parseMeshPeriods(raw) {
+        const list = Array.isArray(raw) ? raw : (raw?.periods || raw?.attestation_periods || []);
+        const items = (Array.isArray(list) ? list : []).reduce((acc, p) => {
+            if (!p || p.deleted_at || p.is_vacation || p.is_year) return acc;
+            const rawName = String(p.name || p.title || '').trim(), low = rawName.toLowerCase();
+            if (/каникул|^(учебный\s+)?год$|^годов|^итогов/.test(low)) return acc;
+            acc.push({
+                id: p.id ?? null,
+                num: Number(p.number ?? p.ordinal ?? rawName.match(/\d+/)?.[0]) || 0,
+                rawName,
+                startDate: normMeshIsoDate(p.begin_date || p.start_date || p.start_at),
+                endDate: normMeshIsoDate(p.end_date || p.finish_date || p.stop_at)
+            });
+            return acc;
+        }, []).sort((a, b) => (a.startDate && b.startDate && a.startDate !== b.startDate ? a.startDate.localeCompare(b.startDate) : a.num - b.num));
+        if (!items.length) return null;
+
+        const txt = `${raw?.name || ''} ${items.map(x => x.rawName).join(' ')}`.toLowerCase();
+        const kind = txt.includes('четверт') ? 'quarter'
+            : (txt.includes('полугод') || txt.includes('семестр')) ? 'halfyear'
+            : txt.includes('триместр') ? 'trimester'
+            : txt.includes('модул') ? 'module'
+            : items.length === 4 ? 'quarter' : items.length === 2 ? 'halfyear' : items.length >= 5 ? 'module' : 'trimester';
+        const meta = MESH_PERIOD_META[kind];
+        return {
+            meta,
+            periodMeta: meta,
+            isFallback: false,
+            periods: items.map((p, i) => ({ ...p, number: i + 1, name: p.rawName || `${i + 1} ${meta.singular}`, shortName: `${i + 1} ${meta.short}` }))
+        };
+    }
+
+    function buildMeshFallbackPeriods(marks = []) {
+        const d0 = (marks || []).map(m => normMeshIsoDate(m?.date || m?.lesson_date)).filter(Boolean).sort()[0];
+        const now = new Date();
+        const y = d0 ? (+d0.slice(5, 7) >= 8 ? +d0.slice(0, 4) : +d0.slice(0, 4) - 1) : (now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1);
+        const ny = y + 1, feb = ((ny % 4 === 0 && ny % 100 !== 0) || ny % 400 === 0) ? 29 : 28, meta = MESH_PERIOD_META.trimester;
+        return {
+            meta,
+            periodMeta: meta,
+            isFallback: true,
+            periods: [
+                { id: null, number: 1, num: 1, rawName: '', name: '1 триместр', shortName: '1 тр.', startDate: `${y}-09-01`, endDate: `${y}-11-30` },
+                { id: null, number: 2, num: 2, rawName: '', name: '2 триместр', shortName: '2 тр.', startDate: `${y}-12-01`, endDate: `${ny}-02-${feb}` },
+                { id: null, number: 3, num: 3, rawName: '', name: '3 триместр', shortName: '3 тр.', startDate: `${ny}-03-01`, endDate: `${ny}-05-31` }
+            ]
+        };
+    }
+
+    function matchMeshMarkPeriod(mark, periods) {
+        if (!periods?.length || !mark) return null;
+        if (typeof mark === 'object') {
+            const pid = mark.attestation_period_id ?? mark.study_period_id ?? mark.period_id;
+            if (pid != null) {
+                const hit = periods.find(p => p.id != null && String(p.id) === String(pid));
+                if (hit) return hit;
+            }
+        }
+        const iso = normMeshIsoDate(typeof mark === 'string' ? mark : (mark.date || mark.lesson_date || mark.created_at));
+        if (!iso) return null;
+        return periods.find(p => p.startDate && p.endDate && iso >= p.startDate && iso <= p.endDate)
+            || [...periods].reverse().find(p => p.startDate && iso >= p.startDate)
+            || periods[0];
+    }
+
+    function detectMeshActivePeriod(periods, marks = []) {
+        if (!periods?.length) return null;
+        const today = normMeshIsoDate(new Date());
+        const cur = periods.find(p => p.startDate && p.endDate && today >= p.startDate && today <= p.endDate)
+            || [...periods].reverse().find(p => p.startDate && today >= p.startDate);
+        if (cur) return cur.number;
+        const nums = (marks || []).map(m => matchMeshMarkPeriod(m, periods)?.number).filter(Boolean);
+        return nums.length ? Math.max(...nums) : periods[0].number;
     }
 
     // Экспорт в глобальную область видимости (window в DOM, self в Service Worker)
@@ -327,5 +698,18 @@
     global.getMeshTabId = getMeshTabId;
     global.getMeshAuthSession = getMeshAuthSession;
     global.getMeshActiveTeacher = getMeshActiveTeacher;
+    global.getMeshSessionInfo = getMeshSessionInfo;
+    global.getMeshAcademicYears = getMeshAcademicYears;
+    global.resolveMeshAcademicYearId = resolveMeshAcademicYearId;
+    global.getMeshSchoolRounding = getMeshSchoolRounding;
+    global.getMeshMarkThresholds = getMeshMarkThresholds;
+    global.roundMeshMark = roundMeshMark;
+    global.normMeshIsoDate = normMeshIsoDate;
+    global.getMeshMarkColor = getMeshMarkColor;
+    global.getMeshSup = getMeshSup;
+    global.parseMeshPeriods = parseMeshPeriods;
+    global.buildMeshFallbackPeriods = buildMeshFallbackPeriods;
+    global.matchMeshMarkPeriod = matchMeshMarkPeriod;
+    global.detectMeshActivePeriod = detectMeshActivePeriod;
 
 })(typeof window !== 'undefined' ? window : (typeof self !== 'undefined' ? self : globalThis));

@@ -2,8 +2,8 @@
     "manifest_version": 3,
     "name": "МЭШ Помогатор",
     "short_name": "mesh_helper",
-    "version": "3.1.0",
-    "version_name": "3.1.0 (от 03.12.2026)",
+    "version": "3.2.0",
+    "version_name": "3.2.0 (от 07.12.2026)",
     "description": "Помощник для работы с МЭШ (school.mos.ru) и Моей Школой (authedu.mosreg.ru и регионы РФ). Автор Храмцов Андрей Константинович.",
     "icons": {
         "16": "icons/icon16.png",
@@ -52,6 +52,7 @@
                 "scripts/libs/xlsx.full.min.js",
                 "scripts/tools.js",
                 "scripts/ktpHelper.js",
+                "scripts/ktpHelperAPI.js",
                 "scripts/schedulePDF.js",
                 "scripts/selfAnalysis.js",
                 "scripts/noHomework.js",

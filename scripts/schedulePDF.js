@@ -2,13 +2,11 @@
 
 (() => {
     const NDO_KEYS = ['ндо', 'на дому', 'индив'];
-    const SEL = {
-        day: '.nkAfYFPTIKgFNq2L',
-        dayName: '.dILX7N_ZSccOqnJB',
-        lesson: '.e6ESIWCvYHQH3lOg',
-        group: '.cdISCvPwy4Q2oujR > span:first-child, .As5rq3Q894A706VT',
-        time: '.f98PG7hpc0sIR_eP span'
-    };
+    const bellsCache = new Map();
+    const bellsInFlight = new Map();
+    const getApiBase = () => (typeof getMeshApiBase === 'function' ? getMeshApiBase() : (window.getMeshApiBase?.() || location.origin));
+    const pad = n => String(n).padStart(2, '0');
+    const fmtIso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
     window.initSchedulePDF = () => {
         if (location.href.includes('schedule')) injectPrintButton();
@@ -96,107 +94,213 @@
 
         ov.querySelector('#msh-print-dom').onclick = () => {
             close();
-            printFromDOM({ showSubject: opts.subject, showCabinet: opts.cabinet, showNdo: opts.ndo }, storageData);
+            let printWin = null;
+            try { printWin = window.open('', '_blank'); } catch (e) {}
+            if (!printWin) {
+                alert('Браузер заблокировал открытие вкладки. Пожалуйста, разрешите всплывающие окна в настройках браузера.');
+                return;
+            }
+            try {
+                printWin.document.open();
+                printWin.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Загрузка расписания...</title></head><body style="font-family:Arial,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;color:#2e7d32;font-size:18px;font-weight:700;">⏳ Загрузка расписания и звонков из API МЭШ...</body></html>');
+                printWin.document.close();
+            } catch (e) {}
+            printFromAPI({ showSubject: opts.subject, showCabinet: opts.cabinet, showNdo: opts.ndo }, storageData, printWin);
         };
     }
 
     const timeToMins = str => {
-        const m = (str || '').match(/(\d{1,2})[:.](\d{2})/);
+        const m = String(str || '').match(/(\d{1,2})[:.](\d{2})/);
         return m ? (+m[1] * 60 + +m[2]) : 0;
     };
 
-    function parseDOMText(text, teacherName) {
-        if (!text) return { subject: '', className: '' };
-        const tParts = (teacherName || '').toLowerCase().split(/\s+/).filter(p => p.length > 2);
-        const clean = text.split(/\s+/).filter(w => {
-            if (/^[а-яёa-z]\.([а-яёa-z]\.?)?$/i.test(w)) return false;
-            const wl = w.toLowerCase().replace(/[^a-zа-яё0-9-]/g, '');
-            return !tParts.some(p => wl.includes(p) || p.includes(wl));
-        });
-        const cIdx = clean.findIndex(w => /^\d/.test(w));
-        return cIdx !== -1 
-            ? { className: clean[cIdx], subject: clean.slice(0, cIdx).join(' ') } 
-            : { className: clean.join(' '), subject: '' };
-    }
+    const isoDayOfWeek = raw => {
+        if (!raw) return 1;
+        const m = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})/);
+        const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(raw);
+        if (Number.isNaN(d.getTime())) return 1;
+        return d.getDay() || 7;
+    };
 
-    function printFromDOM(options, storageData = {}) {
-        const days = Array.from(document.querySelectorAll(SEL.day));
-        if (!days.length) return alert('На странице не найдено расписание.');
+    async function fetchBellsTimetables(apiBase, bellIds, headers) {
+        const uniq = [...new Set(bellIds.map(Number).filter(Boolean))].sort((a, b) => a - b);
+        if (!uniq.length) return null;
+        const key = `${apiBase}|${uniq.join(',')}`;
+        if (bellsCache.has(key)) return bellsCache.get(key);
+        if (bellsInFlight.has(key)) return bellsInFlight.get(key);
 
-        const allTimes = [...new Set(Array.from(document.querySelectorAll(SEL.lesson))
-            .map(l => (l.querySelector(SEL.time)?.textContent.trim() || '').replace(/^\d+\.\s*/, ''))
-            .filter(t => t.includes('-')))]
-            .sort((a, b) => timeToMins(a.split('-')[0]) - timeToMins(b.split('-')[0]));
-
-        let parsedBells = [], activeTeacher = (typeof getMeshActiveTeacher === "function" ? getMeshActiveTeacher(storageData) : storageData.activeTeacher) || "Учитель";
-        try {
-            if (window.MESH_AUTO_BELLS && window.MESH_AUTO_BELLS.length) {
-                parsedBells = window.MESH_AUTO_BELLS;
-            } else {
-                const rawBells = storageData.profiles?.[activeTeacher]?.bellSchedule || storageData.globalBellSchedule || window.MESH_DEFAULT_BELLS || '';
-                parsedBells = rawBells.split('\n').map(l => {
-                    const m = l.match(/(?:(\d+)\s*урок\s*)?(\d{1,2}[:.]\d{2})/i);
-                    return m ? { num: m[1] ? +m[1] : null, start: timeToMins(m[2]) } : null;
-                }).filter(Boolean);
-            }
-        } catch (e) {}
-
-        const dMap = { 'по':1, 'пн':1, 'вт':2, 'ср':3, 'че':4, 'чт':4, 'пя':5, 'пт':5, 'су':6, 'сб':6, 'во':7, 'вс':7 };
-        const dayHeaders = document.querySelectorAll('.BGhWmbpXf3A9L1IQ .QN6g3q4k70_f36be, .QN6g3q4k70_f36be');
-        const lessons = [];
-
-        days.forEach((day, dayIdx) => {
-            const rawH = (dayHeaders[dayIdx]?.textContent || day.querySelector(SEL.dayName)?.textContent || '').trim().toLowerCase();
-            const hMatch = rawH.match(/(пн|вт|ср|чт|пт|сб|вс|по|че|пя|су|во)/);
-            const dNum = hMatch ? (dMap[hMatch[1]] || (dayIdx + 1)) : (dayIdx + 1);
-            if (dNum < 1 || dNum > 7) return;
-
-            day.querySelectorAll(SEL.lesson).forEach(l => {
-                const timeStr = (l.querySelector(SEL.time)?.textContent.trim() || '').replace(/^\d+\.\s*/, '');
-                const grp = l.querySelector(SEL.group)?.textContent.trim() || '';
-                if (!timeStr || !grp) return;
-
-                let cab = '';
-                const cabEl = l.querySelector('.msh-injected-cab, .HEbRoGG3le4LuAeo, [class*="cabinet"], [class*="Room"]');
-                if (cabEl && cabEl.textContent.trim()) {
-                    cab = cabEl.textContent.trim();
-                }
-                if (!cab) {
-                    l.querySelectorAll('span, div').forEach(el => {
-                        if (cab) return;
-                        const txt = el.textContent.trim();
-                        if (txt.length > 50) return;
-                        if (/^(каб\.?|кабинет)\s+/i.test(txt) ||
-                            /^(спортзал|акт\.?\s*зал|библиотека|мастерская|ндо)/i.test(txt) ||
-                            /^\d{2,4}[а-яёa-z]?$/i.test(txt)) {
-                            cab = txt;
-                        }
-                    });
-                }
-
-                const isNdo = NDO_KEYS.some(kw => grp.toLowerCase().includes(kw) || cab.toLowerCase().includes(kw));
-                const parsed = isNdo ? { className: grp, subject: '' } : parseDOMText(grp, activeTeacher);
-                const sMins = timeToMins(timeStr.split('-')[0]);
-
-                lessons.push({
-                    lesson_number: parsedBells.find(b => Math.abs(b.start - sMins) <= 18)?.num || (allTimes.indexOf(timeStr) + 1),
-                    day_number: dNum,
-                    class_unit_name: parsed.className,
-                    group_name: parsed.className,
-                    subject_name: parsed.subject,
-                    cabinet: isNdo ? '' : cab,
-                    time: [Math.floor(sMins / 60), sMins % 60],
-                    duration: timeStr.includes('-') ? (timeToMins(timeStr.split('-')[1]) - sMins) : 40,
-                    time_is_ndo: isNdo
+        const p = (async () => {
+            try {
+                const res = await fetch(`${apiBase}/api/ej/core/teacher/v1/bells_timetables?ids=${uniq.join(',')}&include=bells_day_timetables`, {
+                    headers: { ...headers, 'x-mes-subsystem': 'teacherweb' }
                 });
-            });
-        });
+                if (!res.ok) return null;
+                const raw = await res.json();
+                const list = Array.isArray(raw) ? raw : (raw?.bells_timetables || raw?.data || []);
+                if (!list.length) return null;
 
-        if (!lessons.length) return alert('На открытой неделе не обнаружено уроков.');
-        generateGridPrintView(lessons, activeTeacher, options);
+                const byId = new Map(), flat = [];
+                list.forEach(tt => {
+                    const dayMap = new Map();
+                    (tt?.bells_day_timetables || []).forEach(dt => {
+                        const bells = (dt?.bells || []).filter(b => b && b.is_lesson !== false).map(b => {
+                            const start = timeToMins(b.begin_time), end = timeToMins(b.end_time);
+                            return { num: Number(b.study_ordinal || b.ordinal) || null, start, duration: end > start ? (end - start) : 40 };
+                        }).filter(b => b.num || b.start > 0);
+                        if (bells.length) { dayMap.set(Number(dt.day_number || 0), bells); flat.push(...bells); }
+                    });
+                    if (dayMap.size) byId.set(Number(tt.id), dayMap);
+                });
+                if (!flat.length) return null;
+                const result = { raw: list, byId, flat };
+                bellsCache.set(key, result);
+                return result;
+            } catch (e) {
+                return null;
+            } finally {
+                bellsInFlight.delete(key);
+            }
+        })();
+
+        bellsInFlight.set(key, p);
+        return p;
     }
 
-    function generateGridPrintView(lessons, teacherName, { showSubject, showCabinet, showNdo }) {
+    async function printFromAPI(options, storageData = {}, printWin = null) {
+        const closeWithAlert = (msg) => {
+            try { if (printWin && !printWin.closed) printWin.close(); } catch (e) {}
+            alert(msg);
+        };
+
+        try {
+            const apiBase = getApiBase();
+            const auth = typeof getMeshAuthSession === 'function' ? await getMeshAuthSession() : null;
+            if (!auth?.token) return closeWithAlert('Сессионный токен не найден. Обновите страницу.');
+
+            let profileId = auth.profileId || '';
+            if (!profileId && typeof getMeshSessionInfo === 'function') {
+                const info = await getMeshSessionInfo({ apiBase, token: auth.token });
+                profileId = info?.profileId || '';
+            }
+            const aid = typeof resolveMeshAcademicYearId === 'function'
+                ? await resolveMeshAcademicYearId(auth.aid, { apiBase, token: auth.token, profileId })
+                : String(auth.aid || '14');
+            const activeTeacher = (typeof getMeshActiveTeacher === 'function' ? getMeshActiveTeacher(storageData) : storageData.activeTeacher) || 'Учитель';
+
+            const headers = {
+                authorization: `Bearer ${auth.token}`,
+                ...(profileId ? { 'profile-id': String(profileId) } : {}),
+                aid: String(aid),
+                'x-mes-hostid': '9',
+                'x-mes-roleid': '9',
+                accept: 'application/json'
+            };
+
+            const now = new Date();
+            const baseMon = new Date(now);
+            baseMon.setDate(now.getDate() - ((now.getDay() || 7) - 1));
+
+            let items = [];
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                const mon = new Date(baseMon);
+                mon.setDate(baseMon.getDate() + (attempt - 1) * 7);
+                const sun = new Date(mon);
+                sun.setDate(mon.getDate() + 6);
+                const from = fmtIso(mon), to = fmtIso(sun);
+
+                const url = `${apiBase}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${aid}&teacher_id=${profileId}&from=${from}&to=${to}&with_group_class_subject_info=true&with_lesson_info=true&with_rooms_info=true&without_canceled_lesson=true&per_page=400`;
+                let res = await fetch(url, { headers: { ...headers, 'x-mes-subsystem': 'teacherweb' } });
+                if (!res.ok) res = await fetch(url, { headers: { ...headers, 'x-mes-subsystem': 'journalw' } });
+
+                if (res.ok) {
+                    const raw = await res.json();
+                    const list = Array.isArray(raw) ? raw : (raw?.schedule_items || raw?.data || []);
+                    items = list.filter(l => l && !l.cancelled && !l.is_canceled && !l.deleted_at);
+                }
+
+                console.log('[МЭШ][schedulePDF][API] Попытка загрузки недели #' + attempt, { from, to, foundLessons: items.length });
+                if (items.length > 0) break;
+            }
+
+            if (!items.length) {
+                return closeWithAlert('Уроки не найдены (проверено 3 недели подряд).');
+            }
+
+            const bellIds = [...new Set(items.map(l => l.bell_timetable_id).filter(Boolean))];
+            const bellsData = bellIds.length ? await fetchBellsTimetables(apiBase, bellIds, headers) : null;
+            let fallbackBells = [];
+
+            if (bellsData) {
+                console.log('[МЭШ][schedulePDF][API] Расписание звонков получено из bells_timetables:', bellsData.raw);
+            } else {
+                console.log('[МЭШ][schedulePDF][FALLBACK] Используется резервное расписание звонков из профиля/дефолта');
+                try {
+                    if (window.MESH_AUTO_BELLS && window.MESH_AUTO_BELLS.length) {
+                        fallbackBells = window.MESH_AUTO_BELLS;
+                    } else {
+                        const rawBells = storageData.profiles?.[activeTeacher]?.bellSchedule || storageData.globalBellSchedule || window.MESH_DEFAULT_BELLS || '';
+                        fallbackBells = rawBells.split('\n').map(l => {
+                            const m = l.match(/(?:(\d+)\s*урок\s*)?(\d{1,2}[:.]\d{2})/i);
+                            return m ? { num: m[1] ? +m[1] : null, start: timeToMins(m[2]) } : null;
+                        }).filter(Boolean);
+                    }
+                } catch (e) {}
+            }
+
+            const lessons = items.map((l, idx) => {
+                const dNum = Number(l.day_number) || isoDayOfWeek(l.date || l.iso_date || l.iso_date_time);
+                let sMins = 0;
+                if (Array.isArray(l.time) && l.time.length >= 2) {
+                    sMins = Number(l.time[0]) * 60 + Number(l.time[1]);
+                } else if (l.iso_date_time) {
+                    const dt = new Date(l.iso_date_time);
+                    if (!Number.isNaN(dt.getTime())) sMins = dt.getHours() * 60 + dt.getMinutes();
+                }
+
+                let matchedBell = null;
+                if (bellsData) {
+                    const dayMap = bellsData.byId.get(Number(l.bell_timetable_id));
+                    const dayBells = dayMap?.get(dNum) || dayMap?.values().next().value || bellsData.flat;
+                    if (dayBells?.length) {
+                        matchedBell = dayBells.find(b => (l.study_ordinal && b.num === Number(l.study_ordinal)) || (sMins && Math.abs(b.start - sMins) <= 15));
+                    }
+                } else if (sMins && fallbackBells.length) {
+                    matchedBell = fallbackBells.find(b => Math.abs(b.start - sMins) <= 18);
+                }
+
+                const rawGroup = String(l.group_name || l.group?.name || '').trim();
+                const rawClassUnit = String(l.class_unit_name || l.class_unit?.name || '').trim();
+                const rawRoom = String(l.room_number || l.room_name || l.room?.number || l.room?.name || '').replace(/^(каб\.?|кабинет)\s*/i, '').trim();
+                const isNdo = NDO_KEYS.some(kw => rawGroup.toLowerCase().includes(kw) || rawRoom.toLowerCase().includes(kw));
+
+                let className = rawClassUnit || rawGroup;
+                if (!isNdo && !rawClassUnit && rawGroup) {
+                    const mCls = rawGroup.match(/\b\d{1,2}[-_ ]?[А-Яа-яA-Za-z]?\d*\b/);
+                    if (mCls) className = mCls[0].replace('_', '-').replace(/\s+/g, '');
+                }
+
+                const finalStart = sMins || matchedBell?.start || 0;
+                return {
+                    lesson_number: Number(l.study_ordinal || l.lesson_number || matchedBell?.num || (idx + 1)),
+                    day_number: dNum,
+                    class_unit_name: className,
+                    group_name: rawGroup || className,
+                    subject_name: String(l.subject_name || l.subject?.name || '').trim(),
+                    cabinet: isNdo ? '' : rawRoom,
+                    time: [Math.floor(finalStart / 60), finalStart % 60],
+                    duration: Number(l.duration || matchedBell?.duration || 40),
+                    time_is_ndo: isNdo
+                };
+            });
+
+            generateGridPrintView(lessons, activeTeacher, options, printWin);
+        } catch (e) {
+            console.log('[МЭШ][schedulePDF][API] Ошибка формирования расписания:', { error: e?.message || String(e) });
+            closeWithAlert(`Ошибка загрузки расписания: ${e?.message || e}`);
+        }
+    }
+
+    function generateGridPrintView(lessons, teacherName, { showSubject, showCabinet, showNdo }, existingWin = null) {
         const filtered = showNdo ? lessons : lessons.filter(l => !l.time_is_ndo);
         const daysToShow = [1, 2, 3, 4, 5];
         [6, 7].forEach(d => { if (filtered.some(l => l.day_number === d)) daysToShow.push(d); });
@@ -295,38 +399,15 @@
                     }
                 });
             } catch (e) {}
-            setTimeout(doBind, 150);
-            setTimeout(doBind, 400);
-            setTimeout(doBind, 1000);
         };
 
-        let win = null;
-        try { win = window.open('', '_blank'); } catch (e) {}
-
+        const win = existingWin || window.open('', '_blank');
         if (win && win.document) {
-            try {
-                win.document.open();
-                win.document.write(html);
-                win.document.close();
-                win.document.title = `Расписание - ${teacherName}`;
-                attachPrint(win);
-            } catch (e) {
-                const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-                const blobUrl = URL.createObjectURL(blob);
-                win.location.href = blobUrl;
-                attachPrint(win);
-                setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-            }
-        } else {
-            const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-            const blobUrl = URL.createObjectURL(blob);
-            const fallbackWin = window.open(blobUrl, '_blank');
-            if (fallbackWin) {
-                attachPrint(fallbackWin);
-                setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-            } else {
-                alert('Браузер заблокировал открытие вкладки. Пожалуйста, разрешите всплывающие окна в настройках браузера.');
-            }
+            win.document.open();
+            win.document.write(html);
+            win.document.close();
+            win.document.title = `Расписание - ${teacherName}`;
+            attachPrint(win);
         }
     }
 })();

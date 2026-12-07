@@ -123,43 +123,46 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
             }
         }
 
-        // Записываем данные сессии строго в chrome.storage.session (RAM)
-        // с разделением по вкладкам, проектам и доменам
-        if (authToken) {
-            const cleanToken = authToken.replace(/^Bearer\s+/i, '');
-            let targetHost = '';
-            try {
-                targetHost = new URL(details.url).hostname;
-            } catch (e) {}
+        if (!aid && details.url && details.url.includes('/api/ej/')) {
+            const m = details.url.match(/[?&]academic_year_id=(\d+)/);
+            if (m) {
+                const n = Number(m[1]);
+                if (n > 0 && n < 1000) aid = m[1];
+            }
+        }
 
+        // Записываем данные сессии строго в chrome.storage.session (RAM)
+        if (authToken || aid) {
+            const cleanToken = authToken ? authToken.replace(/^Bearer\s+/i, '') : '';
+            let targetHost = '';
+            try { targetHost = new URL(details.url).hostname; } catch (e) {}
             let initiatorHost = '';
             if (details.initiator) {
-                try {
-                    initiatorHost = new URL(details.initiator).hostname;
-                } catch (e) {}
+                try { initiatorHost = new URL(details.initiator).hostname; } catch (e) {}
             }
-
             const proj = (typeof findProjectByHost === 'function')
                 ? (findProjectByHost(initiatorHost) || findProjectByHost(targetHost))
                 : null;
             const projectId = proj?.id || null;
 
             const sessionData = {
-                currentBearerToken: cleanToken,
-                currentProfileId: profileId || "",
+                ...(cleanToken && { currentBearerToken: cleanToken }),
+                ...(profileId && { currentProfileId: profileId }),
                 ...(aid && { currentAid: aid })
             };
 
             const setScoped = (scope) => {
                 if (!scope) return;
-                sessionData[`token_${scope}`] = cleanToken;
-                if (profileId) sessionData[`profileId_${scope}`] = profileId;
+                if (cleanToken) {
+                    sessionData[`token_${scope}`] = cleanToken;
+                    if (profileId) sessionData[`profileId_${scope}`] = profileId;
+                }
                 if (aid) sessionData[`aid_${scope}`] = aid;
             };
 
             if (details.tabId && details.tabId > 0) {
                 setScoped(`tab_${details.tabId}`);
-                if (projectId) sessionData[`project_tab_${details.tabId}`] = projectId;
+                if (cleanToken && projectId) sessionData[`project_tab_${details.tabId}`] = projectId;
             }
             if (projectId) setScoped(`proj_${projectId}`);
             if (targetHost) setScoped(targetHost);

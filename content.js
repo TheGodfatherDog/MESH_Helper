@@ -25,6 +25,7 @@
         if (typeof initJournalTools === 'function') initJournalTools();
         if (typeof initTools === 'function') initTools();
         if (typeof initKtpHelper === 'function') initKtpHelper();
+        if (typeof initKtpHelperAPI === 'function') initKtpHelperAPI();
         if (typeof initSchedulePDF === 'function') initSchedulePDF();
         if (typeof initSelfAnalysis === 'function') initSelfAnalysis();
         if (typeof initNoHomework === 'function') initNoHomework();

@@ -84,29 +84,17 @@ window.initSchoolExplorer = function () {
         return { from: fmtDate(mon), to: fmtDate(sun), label: `${fmtRu(mon)} — ${fmtRu(sun)}` };
     };
 
-    function resolveCurrentAid(fallbackAid) {
-        if (fallbackAid) return String(fallbackAid);
-        const paramAid = new URLSearchParams(location.search).get('academic_year_id');
-        if (paramAid) return String(paramAid);
-        try {
-            const res = performance.getEntriesByType('resource');
-            for (let i = res.length - 1; i >= 0; i--) {
-                const m = res[i].name.match(/[?&]academic_year_id=(\d+)/);
-                if (m) return String(m[1]);
-            }
-        } catch {}
-        return "14";
-    }
-
     const state = {
         token: null, profileId: "", schoolId: null, aid: "14",
+        roundingLimits: null,
         teachers: [], classes: [], rooms: [], buildings: [], parsedBells: [],
         bldMap: new Map(), teacherMap: new Map(), roomMap: new Map(), roomBldMap: new Map(),
         groupCache: new Map(), myGroupIds: new Set(),
         selectedWeek: null, calMonth: new Date(),
         isCatalogLoaded: false, isCatalogLoading: false,
         marksCache: new Map(),
-        periodsScheduleCache: new Map()
+        periodsScheduleCache: new Map(),
+        studentProfileCache: new Map()
     };
 
     let activeAbort = null;
@@ -200,31 +188,42 @@ window.initSchoolExplorer = function () {
             state.classes = []; state.teachers = []; state.rooms = []; state.buildings = [];
             state.bldMap.clear(); state.teacherMap.clear(); state.roomMap.clear(); state.roomBldMap.clear();
             state.groupCache.clear(); state.myGroupIds.clear();
-            state.marksCache.clear(); state.periodsScheduleCache.clear();
+            state.marksCache.clear(); state.periodsScheduleCache.clear(); state.studentProfileCache.clear();
         }
 
+        const nextAid = (typeof resolveMeshAcademicYearId === 'function')
+            ? await resolveMeshAcademicYearId(aid)
+            : String(aid || '14');
+        if (state.aid && nextAid && String(state.aid) !== String(nextAid)) {
+            state.groupCache.clear();
+            state.marksCache.clear();
+            state.periodsScheduleCache.clear();
+            state.roundingLimits = null;
+        }
         state.token = token;
         state.profileId = profileId || state.profileId || "";
-        state.aid = resolveCurrentAid(aid);
+        state.aid = nextAid;
 
         if (state.schoolId && state.profileId) return { token: state.token, pid: state.profileId, aid: state.aid };
 
-        const ctrl = new AbortController(), tid = setTimeout(() => ctrl.abort(), 6000);
-        try {
-            const r = await fetch(`${getApiBase()}/api/ej/acl/v1/sessions`, {
-                method: "POST", signal: ctrl.signal,
-                headers: { "accept": "application/json", "content-type": "application/json", "authorization": `Bearer ${state.token}`, "x-mes-subsystem": "teacherweb", "x-mes-hostid": "9", "x-mes-roleid": "9" },
-                body: JSON.stringify({ auth_token: state.token })
-            });
-            if (r.ok) {
-                const d = await r.json();
-                const t = d.profiles?.find(p => p.type === 'teacher' || p.profile_type === 'teacher') || d.profiles?.[0];
-                state.schoolId = t?.school_id || t?.organization_id || d.school_id || null;
-                if (!state.profileId) state.profileId = t?.id || "";
+        if (typeof getMeshSessionInfo === 'function') {
+            const info = await getMeshSessionInfo({ token: state.token, profileId: state.profileId });
+            if (info) {
+                state.schoolId = info.schoolId || info.organizationId || null;
+                if (!state.profileId) state.profileId = info.profileId || "";
             }
-        } catch {} finally { clearTimeout(tid); }
+        }
 
         return { token: state.token, pid: state.profileId, aid: state.aid };
+    }
+
+    async function getLiveStudentProfile(id, signal = null, trackMarks = false) {
+        const key = Number(id);
+        if (state.studentProfileCache.has(key)) return state.studentProfileCache.get(key);
+        const url = `${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${id}?with_user_info=true&with_attendances_count=true`;
+        const live = await (trackMarks ? marksApiGet(url, 'teacherweb', signal) : apiGet(url, 'teacherweb', signal)).catch(() => null);
+        if (live) state.studentProfileCache.set(key, live);
+        return live;
     }
 
     async function apiGet(url, sub = 'teacherweb', extSignal = null, timeoutMs = 7000) {
@@ -268,13 +267,17 @@ window.initSchoolExplorer = function () {
             }).filter(b => b && b.start !== null).sort((a, b) => a.start - b.start);
 
             const sq = state.schoolId ? `&school_id=${state.schoolId}` : '';
-            const [rList, bList, cPage1, tPage1, myProf] = await Promise.all([
+            const [rList, bList, cPage1, tPage1, myProf, roundingRes] = await Promise.all([
                 apiGet(`${getApiBase()}/api/ej/core/teacher/v1/rooms?per_page=300${sq}`, 'teacherweb'),
                 apiGet(`${getApiBase()}/api/ej/core/teacher/v1/buildings?per_page=100${sq}`, 'teacherweb'),
                 apiGet(`${getApiBase()}/api/ej/core/teacher/v1/class_units?per_page=100&page=1${sq}`, 'teacherweb'),
                 apiGet(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=1${sq}`, 'teacherweb'),
-                state.profileId ? apiGet(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles/${state.profileId}?with_assigned_groups=true&with_replacement_groups=true`, 'teacherweb') : null
+                state.profileId ? apiGet(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles/${state.profileId}?with_assigned_groups=true&with_replacement_groups=true`, 'teacherweb') : null,
+                (!state.roundingLimits && typeof getMeshSchoolRounding === 'function')
+                    ? getMeshSchoolRounding(state.schoolId, state.aid).catch(() => null)
+                    : Promise.resolve(state.roundingLimits)
             ]);
+            if (roundingRes) state.roundingLimits = roundingRes;
 
             state.myGroupIds = new Set([...(myProf?.assigned_group_ids || []), ...(myProf?.replacement_group_ids || [])].map(Number));
             state.rooms = Array.isArray(rList) ? rList : (rList?.rooms || []);
@@ -294,18 +297,17 @@ window.initSchoolExplorer = function () {
                 }
             });
 
-            const rawTeachers = [];
-            const pushPage = res => {
-                const list = Array.isArray(res) ? res : (res?.teacher_profiles || res?.data || []);
-                rawTeachers.push(...list);
-                return list.length;
-            };
-            if (pushPage(tPage1) === 100) {
-                for (let page = 2; page <= 10; page++) {
-                    const res = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=${page}${sq}`, 'teacherweb');
-                    if (pushPage(res) < 100) break;
+            const fetchAllPages = async (firstRes, endpoint, prop, maxPages) => {
+                const acc = [], extract = r => (Array.isArray(r) ? r : (r?.[prop] || r?.data || []));
+                let list = extract(firstRes); acc.push(...list);
+                for (let page = 2; list.length === 100 && page <= maxPages; page++) {
+                    list = extract(await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/${endpoint}?per_page=100&page=${page}${sq}`, 'teacherweb'));
+                    acc.push(...list);
                 }
-            }
+                return acc;
+            };
+
+            const rawTeachers = await fetchAllPages(tPage1, 'teacher_profiles', 'teacher_profiles', 10);
 
             state.teacherMap.clear();
             state.teachers = rawTeachers.map(t => {
@@ -316,24 +318,8 @@ window.initSchoolExplorer = function () {
                 return { id: t.id, fio, buildingName: bld };
             }).filter(t => t.fio.length > 2).sort((a, b) => a.fio.localeCompare(b.fio, 'ru'));
 
-            const rawClasses = [];
             const seenClassIds = new Set();
-            const pushClasses = res => {
-                const list = Array.isArray(res) ? res : (res?.class_units || res?.data || []);
-                list.forEach(c => {
-                    if (c && c.id && !seenClassIds.has(c.id)) {
-                        seenClassIds.add(c.id);
-                        rawClasses.push(c);
-                    }
-                });
-                return list.length;
-            };
-            if (pushClasses(cPage1) === 100) {
-                for (let page = 2; page <= 15; page++) {
-                    const res = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/class_units?per_page=100&page=${page}${sq}`, 'teacherweb');
-                    if (pushClasses(res) < 100) break;
-                }
-            }
+            const rawClasses = (await fetchAllPages(cPage1, 'class_units', 'class_units', 15)).filter(c => c?.id && !seenClassIds.has(c.id) && seenClassIds.add(c.id));
 
             state.classes = rawClasses.map(c => ({
                 id: c.id,
@@ -489,7 +475,7 @@ window.initSchoolExplorer = function () {
             activeAbort = new AbortController();
             const signal = activeAbort.signal;
 
-            const live = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${id}?with_user_info=true&with_attendances_count=true`, 'teacherweb', signal).catch(() => null);
+            const live = await getLiveStudentProfile(id, signal);
             if (signal.aborted) return;
 
             const mEl = detailsCard.querySelector('#msh-c-mentor'), aEl = detailsCard.querySelector('#msh-c-att'), sEl = detailsCard.querySelector('#msh-c-status');
@@ -568,37 +554,46 @@ window.initSchoolExplorer = function () {
             .sort((a, b) => a.cls.localeCompare(b.cls, undefined, { numeric: true }));
 
         const finalData = {};
-        let consecErrors = 0;
 
         for (let i = 0; i < uniqueClasses.length; i++) {
             if (abortCtrl.aborted) break;
             const { cls, ids } = uniqueClasses[i];
             if (!ids.length) { finalData[cls] = []; continue; }
 
-            const resArr = new Array(ids.length), exec = [];
-            for (let sIdx = 0; sIdx < ids.length; sIdx++) {
-                const sid = ids[sIdx];
-                const p = (async () => {
-                    if (abortCtrl.aborted) return null;
-                    if (consecErrors >= 4) throw new Error('МЭШ вернул много ошибок подряд (лимит или сбой). Сбор прерван.');
-                    onProgress(i + (sIdx / ids.length), uniqueClasses.length, `${cls}: ученик ${sIdx + 1}/${ids.length}`);
+            onProgress(i, uniqueClasses.length, `${cls}: пакетная загрузка (${ids.length} уч.)...`);
+            const parsedClass = [];
 
-                    for (let attempt = 0; attempt < 2; attempt++) {
-                        const raw = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${sid}?with_user_info=true&with_attendances_count=true`, 'teacherweb');
-                        if (raw) { consecErrors = 0; return parseStudent(raw, cls); }
-                        consecErrors++;
-                        await sleep(800);
+            for (let c = 0; c < ids.length; c += 100) {
+                if (abortCtrl.aborted) break;
+                const chunk = ids.slice(c, c + 100);
+                const batchRaw = await apiGet(
+                    `${getApiBase()}/api/ej/core/teacher/v1/student_profiles?ids=${chunk.join(',')}&academic_year_id=${aid}&with_user_info=true&with_parents=true&with_mentors=true&with_attendances_count=true&per_page=150`,
+                    'teacherweb'
+                );
+                const batch = Array.isArray(batchRaw) ? batchRaw : (batchRaw?.student_profiles || batchRaw?.data || null);
+
+                if (Array.isArray(batch) && batch.length > 0) {
+                    if (batch.some(p => !p.physical_training_group_id)) {
+                        const medRaw = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/physical_medical_groups?student_ids=${chunk.join(',')}`, 'teacherweb').catch(() => null);
+                        const medList = Array.isArray(medRaw) ? medRaw : (medRaw?.data || medRaw?.physical_medical_groups || []);
+                        if (Array.isArray(medList) && medList.length) {
+                            const medMap = new Map(medList.map(m => [Number(m.student_profile_id || m.student_id || m.id), m.physical_training_group_id || m.group_id]));
+                            batch.forEach(p => {
+                                if (!p.physical_training_group_id && medMap.has(Number(p.id))) {
+                                    p.physical_training_group_id = medMap.get(Number(p.id));
+                                }
+                            });
+                        }
                     }
-                    return { "ID System": sid, "Класс": cls, "ФИО": `Ошибка загрузки (ID: ${sid})`, "Пол": "—", "Дата рождения": "—", "Возраст": "—", "Телефон": "—", "Email": "—", "СНИЛС": "—", "Логин МЭШ": "—", "Группа здоровья": "—", "Родитель 1": "Ошибка", "Родитель 2": "", rawParents: [] };
-                })().then(r => resArr[sIdx] = r);
-
-                exec.push(p);
-                if (exec.length >= 4) await Promise.race(exec);
+                    batch.forEach(raw => parsedClass.push(parseStudent(raw, cls)));
+                    console.log('[МЭШ][schoolExplorer][Мои ученики][API] Класс загружен пакетно:', { cls, requested: chunk.length, received: batch.length });
+                } else {
+                    console.log('[МЭШ][schoolExplorer][Мои ученики][API] Пустой ответ пакетного запроса:', { cls, requested: chunk.length });
+                }
             }
-            await Promise.all(exec);
 
-            finalData[cls] = resArr.filter(Boolean).sort((a, b) => a["ФИО"].localeCompare(b["ФИО"], 'ru'));
-            await sleep(250);
+            finalData[cls] = parsedClass.sort((a, b) => a["ФИО"].localeCompare(b["ФИО"], 'ru'));
+            await sleep(150);
         }
         return finalData;
     }
@@ -709,54 +704,100 @@ window.initSchoolExplorer = function () {
 
     const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 
-    async function fetchClassStudentsOnDemand(clsObj, signal) {
-        let items = [];
-        for (const offset of [0, -1, -2, 1]) {
-            const w = getWeekRange(new Date(), offset);
-            const raw = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&class_unit_id=${clsObj.id}&from=${w.from}&to=${w.to}&original=true&per_page=400`, 'journalw', signal);
-            items = Array.isArray(raw) ? raw : (raw?.schedule_items || []);
-            if (items.length) break;
-        }
-        const gIds = [...new Set(items.map(l => l.group_id).filter(Boolean))];
-        if (!gIds.length) return [];
+    const extractStudentFio = st => {
+        if (!st) return '';
+        const u = st.user || {};
+        return String(
+            st.user_name ||
+            st.full_name ||
+            [u.last_name, u.first_name, u.middle_name].filter(Boolean).join(' ') ||
+            st.short_name ||
+            [st.last_name, st.first_name, st.middle_name].filter(Boolean).join(' ') ||
+            ''
+        ).trim();
+    };
 
-        const sIds = new Set(), ownIds = new Set();
-        for (let i = 0; i < gIds.length; i += 50) {
-            const raw = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${gIds.slice(i, i + 50).join(',')}&academic_year_id=${state.aid}&per_page=100`, 'journalw', signal);
+    async function fetchClassesBatch(batchClasses, signal = null) {
+        const classGroupIds = new Map();
+        const allGroupIds = new Set();
+
+        await Promise.all(batchClasses.map(async clsObj => {
+            let items = [];
+            for (const offset of [0, -1, -2, 1]) {
+                const w = getWeekRange(new Date(), offset);
+                const raw = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&class_unit_id=${clsObj.id}&from=${w.from}&to=${w.to}&original=true&per_page=400`, 'journalw', signal);
+                items = Array.isArray(raw) ? raw : (raw?.schedule_items || []);
+                if (items.length) break;
+            }
+            const gIds = [...new Set(items.map(l => Number(l.group_id)).filter(Boolean))];
+            classGroupIds.set(clsObj.id, gIds);
+            gIds.forEach(gid => allGroupIds.add(gid));
+        }));
+
+        const groupDataMap = new Map();
+        const allGidArr = [...allGroupIds];
+        for (let i = 0; i < allGidArr.length; i += 50) {
+            const raw = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${allGidArr.slice(i, i + 50).join(',')}&academic_year_id=${state.aid}&per_page=100`, 'journalw', signal);
             (Array.isArray(raw) ? raw : (raw?.groups || [])).forEach(g => {
-                const isMine = state.myGroupIds.has(Number(g.id));
+                if (g?.id) groupDataMap.set(Number(g.id), g);
+            });
+        }
+
+        const classStudentsMeta = new Map();
+        const allStudentIds = new Set();
+        batchClasses.forEach(clsObj => {
+            const sIds = new Set();
+            const ownIds = new Set();
+            (classGroupIds.get(clsObj.id) || []).forEach(gid => {
+                const g = groupDataMap.get(gid);
+                if (!g) return;
+                const isMine = state.myGroupIds.has(gid);
                 (g.student_ids || []).forEach(id => {
                     const numId = Number(id);
                     sIds.add(numId);
+                    allStudentIds.add(numId);
                     if (isMine) ownIds.add(numId);
                 });
             });
-        }
-        const idsArr = [...sIds];
-        if (!idsArr.length) return [];
+            classStudentsMeta.set(clsObj.id, { sIds: [...sIds], ownIds });
+        });
 
         const namesMap = new Map();
-        for (let i = 0; i < idsArr.length; i += 60) {
-            const raw = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${idsArr.slice(i, i + 60).join(',')}`, 'teacherweb', signal);
+        const allSidArr = [...allStudentIds];
+        for (let i = 0; i < allSidArr.length; i += 60) {
+            const raw = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${allSidArr.slice(i, i + 60).join(',')}`, 'teacherweb', signal);
             if (Array.isArray(raw)) raw.forEach(it => it?.id && namesMap.set(Number(it.id), (it.full_name || it.name || '').trim()));
         }
 
-        const bldName = clsObj.buildingName || 'Корпус не указан';
-        return idsArr.map(id => {
-            const name = namesMap.get(id) || `Ученик (ID: ${id})`;
-            return {
-                id,
-                "ID System": id,
-                fio: name,
-                "ФИО": name,
-                className: clsObj.name,
-                "Класс": clsObj.name,
-                cleanCls: clsObj.name,
-                buildingName: bldName,
-                mentorName: clsObj.mentorName || 'Не назначен',
-                isOwn: ownIds.has(id)
-            };
-        }).sort((a, b) => a.fio.localeCompare(b.fio, 'ru'));
+        const result = new Map();
+        batchClasses.forEach(clsObj => {
+            const meta = classStudentsMeta.get(clsObj.id);
+            const bldName = clsObj.buildingName || 'Корпус не указан';
+            const list = (meta?.sIds || []).map(id => {
+                const name = namesMap.get(id) || `Ученик (ID: ${id})`;
+                return {
+                    id,
+                    "ID System": id,
+                    fio: name,
+                    "ФИО": name,
+                    className: clsObj.name,
+                    "Класс": clsObj.name,
+                    cleanCls: clsObj.name,
+                    buildingName: bldName,
+                    mentorName: clsObj.mentorName || 'Не назначен',
+                    isOwn: meta.ownIds.has(id)
+                };
+            }).sort((a, b) => a.fio.localeCompare(b.fio, 'ru'));
+            result.set(clsObj.name, list);
+        });
+        return result;
+    }
+
+    async function fetchClassStudentsOnDemand(clsObj, signal) {
+        const res = await fetchClassesBatch([clsObj], signal);
+        const list = res.get(clsObj.name) || [];
+        console.log('[МЭШ][schoolExplorer][Все ученики][API] Класс загружен через schedule_items -> groups -> split_chat:', { className: clsObj.name, count: list.length });
+        return list;
     }
 
     async function runSchoolPupilsCrawler(abortCtrl, onProgress, existingData = null) {
@@ -766,28 +807,39 @@ window.initSchoolExplorer = function () {
 
         const finalData = existingData ? { ...existingData } : {};
         const total = classes.length;
-        let consecErrors = 0;
+        const BATCH_SIZE = 5;
 
-        for (let i = 0; i < total; i++) {
-            if (abortCtrl.aborted) break;
-            const cls = classes[i];
-            onProgress(i, total, `Загрузка: класс ${cls.name} (${i + 1}/${total})...`);
+        const byParallel = new Map();
+        classes.forEach(c => {
+            const key = getClassParallelNum(c.name) ?? 'other';
+            if (!byParallel.has(key)) byParallel.set(key, []);
+            byParallel.get(key).push(c);
+        });
 
-            try {
-                const list = await fetchClassStudentsOnDemand(cls, null);
-                if (list) {
-                    finalData[cls.name] = list;
-                    consecErrors = 0;
-                }
-            } catch (err) {
-                consecErrors++;
-                if (consecErrors >= 6) {
-                    throw new Error('МЭШ вернул много ошибок подряд (лимит или сбой). Сбор прерван.');
-                }
+        const batches = [];
+        byParallel.forEach(list => {
+            for (let i = 0; i < list.length; i += BATCH_SIZE) {
+                batches.push(list.slice(i, i + BATCH_SIZE));
             }
+        });
 
-            onProgress(i + 1, total, `${cls.name}: загружено ${finalData[cls.name]?.length || 0} уч.`);
-            await sleep(150);
+        let processed = 0;
+        for (const batch of batches) {
+            if (abortCtrl.aborted) break;
+            const batchNames = batch.map(c => c.name);
+            onProgress(processed, total, `Загрузка пачки (${batchNames.join(', ')})...`);
+
+            const resMap = await fetchClassesBatch(batch, null);
+            let studentsLoaded = 0;
+            resMap.forEach((list, clsName) => {
+                finalData[clsName] = list;
+                studentsLoaded += list.length;
+            });
+
+            console.log('[МЭШ][schoolExplorer][Все ученики][API] Загружена пачка классов:', { classes: batchNames, studentsLoaded });
+            processed += batch.length;
+            onProgress(processed, total, `Загружено ${processed}/${total} кл. (+${studentsLoaded} уч.)`);
+            await sleep(120);
         }
 
         return finalData;
@@ -1267,7 +1319,7 @@ window.initSchoolExplorer = function () {
 
             detailsEl.innerHTML = `<div style="padding:40px;text-align:center;color:#2e7d32;font-weight:600;"><div class="mshhlpr-loader-icon">⏳</div><div>Загрузка карточки: ${st.fio}...</div></div>`;
 
-            const live = await apiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${st.id}?with_user_info=true&with_attendances_count=true`, 'teacherweb', signal).catch(() => null);
+            const live = await getLiveStudentProfile(st.id, signal);
             if (signal.aborted) return;
 
             const u = live?.user || live?.person || live || {};
@@ -1620,27 +1672,7 @@ window.initSchoolExplorer = function () {
                 return `<tr><td class="col-num">${sNum}</td><td class="col-time">${tStr}</td>${cells}</tr>`;
             }).join('');
 
-            const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="color-scheme" content="light"><title>Расписание - ${currEntityName}</title>
-            <style>
-                @page{size:landscape;margin:6mm 8mm}body{font-family:Arial,sans-serif;color:#000;background:#fff;margin:0;box-sizing:border-box}
-                .header{text-align:center;margin-bottom:12px;padding-top:8px;}h1{margin:0 0 6px;color:#2e7d32;font-size:22px;font-weight:700}
-                .btn-print{background:#2e7d32;color:#fff;border:none;padding:8px 24px;cursor:pointer;border-radius:6px;font-size:14px;font-weight:700;}
-                table{width:100%;border-collapse:collapse;text-align:center;table-layout:fixed;background:#fff;margin:0 auto}
-                th,td{border:1px solid #000;vertical-align:middle;word-wrap:break-word;box-sizing:border-box;}th{background:#f0f0f0;font-weight:700;-webkit-print-color-adjust:exact;padding:6px 2px;}
-                body.density-spacious{padding:12px}body.density-spacious td{padding:10px 4px}body.density-spacious .class-name{font-size:14px}
-                body.density-comfortable{padding:8px}body.density-comfortable td{padding:6px 3px}body.density-comfortable .class-name{font-size:12.5px}
-                body.density-compact{padding:4px}body.density-compact td{padding:4px 2px}body.density-compact .class-name{font-size:11px}
-                .lesson-wrapper{display:block;width:100%;box-sizing:border-box;overflow:hidden;text-align:left;}
-                .cabinet-name{float:right;margin-left:5px;margin-bottom:2px;font-size:9.5px;font-weight:700;color:#111;border:1px solid #777;padding:1px 3px;border-radius:3px;background:#f0f0f0;white-space:nowrap;-webkit-print-color-adjust:exact;}
-                .class-name{font-weight:700;color:#000;line-height:1.2;word-break:break-word;display:inline;}
-                .subject-name{clear:both;font-size:10px;color:#444;line-height:1.15;text-align:left;margin-top:2px;}
-                .building-name{font-size:9px;color:#555;text-align:left;clear:both;}.lesson-separator{border-top:1px dashed #bbb;margin:3px 0;width:100%;clear:both;}
-                .col-num{width:38px;font-weight:bold;}.col-time{width:90px;font-family:monospace;font-size:11px;font-weight:bold;}.cell-empty{background:#fafafa;}
-                @media print{.btn-print,h1{display:none!important;}.header{margin-bottom:6px!important;}.header::after{content:"📅 Расписание: " attr(data-entity);font-size:18px;font-weight:700;display:block;text-align:center;color:#000;}}
-            </style></head><body class="${density}">
-                <div class="header" data-entity="${currEntityName}"><h1>📅 Расписание: ${currEntityName}</h1><button class="btn-print" onclick="window.print()">🖨️ Напечатать</button></div>
-                <table><thead><tr><th class="col-num">№</th><th class="col-time">Время</th>${showDays.map(d => `<th>${DAYS_RU[d]}</th>`).join('')}</tr></thead><tbody>${printRows}</tbody></table>
-            </body></html>`;
+            const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="color-scheme" content="light"><title>Расписание - ${currEntityName}</title><style>@page{size:landscape;margin:6mm 8mm}body{font-family:Arial,sans-serif;color:#000;background:#fff;margin:0;box-sizing:border-box}.header{text-align:center;margin-bottom:12px;padding-top:8px}h1{margin:0 0 6px;color:#2e7d32;font-size:22px;font-weight:700}.btn-print{background:#2e7d32;color:#fff;border:none;padding:8px 24px;cursor:pointer;border-radius:6px;font-size:14px;font-weight:700}table{width:100%;border-collapse:collapse;text-align:center;table-layout:fixed;background:#fff;margin:0 auto}th,td{border:1px solid #000;vertical-align:middle;word-wrap:break-word;box-sizing:border-box}th{background:#f0f0f0;font-weight:700;-webkit-print-color-adjust:exact;padding:6px 2px}body.density-spacious{padding:12px}body.density-spacious td{padding:10px 4px}body.density-spacious .class-name{font-size:14px}body.density-comfortable{padding:8px}body.density-comfortable td{padding:6px 3px}body.density-comfortable .class-name{font-size:12.5px}body.density-compact{padding:4px}body.density-compact td{padding:4px 2px}body.density-compact .class-name{font-size:11px}.lesson-wrapper{display:block;width:100%;box-sizing:border-box;overflow:hidden;text-align:left}.cabinet-name{float:right;margin-left:5px;margin-bottom:2px;font-size:9.5px;font-weight:700;color:#111;border:1px solid #777;padding:1px 3px;border-radius:3px;background:#f0f0f0;white-space:nowrap;-webkit-print-color-adjust:exact}.class-name{font-weight:700;color:#000;line-height:1.2;word-break:break-word;display:inline}.subject-name{clear:both;font-size:10px;color:#444;line-height:1.15;text-align:left;margin-top:2px}.building-name{font-size:9px;color:#555;text-align:left;clear:both}.lesson-separator{border-top:1px dashed #bbb;margin:3px 0;width:100%;clear:both}.col-num{width:38px;font-weight:bold}.col-time{width:90px;font-family:monospace;font-size:11px;font-weight:bold}.cell-empty{background:#fafafa}@media print{.btn-print,h1{display:none!important}.header{margin-bottom:6px!important}.header::after{content:"📅 Расписание: " attr(data-entity);font-size:18px;font-weight:700;display:block;text-align:center;color:#000}}</style></head><body class="${density}"><div class="header" data-entity="${currEntityName}"><h1>📅 Расписание: ${currEntityName}</h1><button class="btn-print" onclick="window.print()">🖨️ Напечатать</button></div><table><thead><tr><th class="col-num">№</th><th class="col-time">Время</th>${showDays.map(d => `<th>${DAYS_RU[d]}</th>`).join('')}</tr></thead><tbody>${printRows}</tbody></table></body></html>`;
 
             const blobUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
             const win = window.open(blobUrl, '_blank');
@@ -1746,167 +1778,21 @@ window.initSchoolExplorer = function () {
 
     let marksSessionRequests = 0;
     const MARKS_CACHE_VERSION = 2;
-    const sups = { '1': '', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹' };
-    const getSup = w => sups[String(w)] ?? `^${w}`;
-
-    const getMarkColor = avg => {
-        if (avg === null || isNaN(avg)) return { bg: '#f1f5f9', color: '#64748b', border: '#e2e8f0', text: '—' };
-        if (avg >= 4.5) return { bg: '#dcfce7', color: '#15803d', border: '#bbf7d0', text: avg.toFixed(2) };
-        if (avg >= 3.5) return { bg: '#e0f2fe', color: '#0369a1', border: '#bae6fd', text: avg.toFixed(2) };
-        if (avg >= 2.5) return { bg: '#fef3c7', color: '#b45309', border: '#fde68a', text: avg.toFixed(2) };
-        return { bg: '#fee2e2', color: '#b91c1c', border: '#fecaca', text: avg.toFixed(2) };
+    const getSup = w => (typeof getMeshSup === 'function' ? getMeshSup(w) : '');
+    const calcExpectedMark = avg => (avg === null || isNaN(avg)) ? null : roundMeshMark(avg, state.roundingLimits);
+    const getMarkColor = avg => getMeshMarkColor(avg, state.roundingLimits);
+    const normalizeIsoDate = raw => (typeof normMeshIsoDate === 'function' ? normMeshIsoDate(raw) : '');
+    const cmpNullable = (va, vb, dir) => {
+        const hasA = va !== null && va !== undefined, hasB = vb !== null && vb !== undefined;
+        if (!hasA && !hasB) return 0;
+        if (!hasA) return 1;
+        if (!hasB) return -1;
+        return dir === 'desc' ? (vb - va) : (va - vb);
     };
-
-    const calcExpectedMark = avg => {
-        if (avg === null || isNaN(avg)) return null;
-        return avg <= 2.5 ? 2 : avg <= 3.5 ? 3 : avg <= 4.5 ? 4 : 5;
-    };
-
-    /** Преобразует DD.MM.YYYY / YYYY-MM-DD / [Y,M,D] в YYYY-MM-DD */
-    function normalizeIsoDate(raw) {
-        if (!raw) return '';
-        if (Array.isArray(raw) && raw.length >= 3) {
-            return `${raw[0]}-${pad(raw[1])}-${pad(raw[2])}`;
-        }
-        const s = String(raw).trim();
-        const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-        if (isoM) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
-        const ruM = s.match(/^(\d{2})\.(\d{2})\.(\d{4})/);
-        if (ruM) return `${ruM[3]}-${ruM[2]}-${ruM[1]}`;
-        return '';
-    }
 
     function fmtIsoRu(iso) {
         if (!iso || iso.length < 10) return '';
         return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
-    }
-
-    function detectPeriodMeta(periods, scheduleName = '') {
-        const allText = `${scheduleName} ${(periods || []).map(p => p.rawName || p.name || '').join(' ')}`.toLowerCase();
-        if (allText.includes('четверт') || periods.length === 4) {
-            return { kind: 'quarter', singular: 'четверть', short: 'ч.', genitive: 'за четверть' };
-        }
-        if (allText.includes('полугод') || periods.length === 2) {
-            return { kind: 'halfyear', singular: 'полугодие', short: 'п/г', genitive: 'за полугодие' };
-        }
-        if (allText.includes('модул')) {
-            return { kind: 'module', singular: 'модуль', short: 'мод.', genitive: 'за модуль' };
-        }
-        return { kind: 'trimester', singular: 'триместр', short: 'тр.', genitive: 'за триместр' };
-    }
-
-    function parseAttestationPeriods(raw) {
-        if (!raw) return null;
-        const rawList = Array.isArray(raw) ? raw : (raw.periods || raw.attestation_periods || []);
-        if (!Array.isArray(rawList) || !rawList.length) return null;
-
-        const scheduleName = String(raw.name || '');
-        const parsed = [];
-        rawList.forEach(p => {
-            if (!p || p.deleted_at) return;
-            const rawName = String(p.name || p.title || '').trim();
-            const lowName = rawName.toLowerCase();
-            if (p.is_vacation || lowName.includes('каникул')) return;
-            if (p.is_year || /^(учебный\s+)?год$/i.test(lowName)) return;
-
-            const startDate = normalizeIsoDate(p.begin_date || p.start_date || p.start_at);
-            const endDate = normalizeIsoDate(p.end_date || p.finish_date || p.stop_at);
-            const numMatch = rawName.match(/\d+/);
-            const num = Number(p.number ?? p.ordinal ?? (numMatch ? numMatch[0] : 0)) || null;
-
-            parsed.push({
-                id: p.id ?? null,
-                number: num,
-                rawName,
-                startDate,
-                endDate
-            });
-        });
-
-        parsed.sort((a, b) => {
-            if (a.startDate && b.startDate && a.startDate !== b.startDate) return a.startDate.localeCompare(b.startDate);
-            return (a.number || 0) - (b.number || 0);
-        });
-
-        if (!parsed.length) return null;
-        const meta = detectPeriodMeta(parsed, scheduleName);
-        const periods = parsed.map((p, idx) => {
-            const number = idx + 1;
-            return {
-                ...p,
-                number,
-                name: p.rawName || `${number} ${meta.singular}`,
-                shortName: `${number} ${meta.short}`
-            };
-        });
-
-        return { periods, periodMeta: meta, isFallback: false };
-    }
-
-    function buildFallbackPeriods(marks = []) {
-        let startYear = null;
-        const dates = marks.map(m => normalizeIsoDate(m.date)).filter(Boolean).sort();
-        if (dates.length) {
-            const firstY = parseInt(dates[0].slice(0, 4), 10);
-            const firstM = parseInt(dates[0].slice(5, 7), 10);
-            startYear = firstM >= 8 ? firstY : firstY - 1;
-        } else {
-            const now = new Date();
-            startYear = now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
-        }
-        const nextY = startYear + 1;
-        const febEnd = ((nextY % 4 === 0 && nextY % 100 !== 0) || nextY % 400 === 0) ? '29' : '28';
-        const meta = { kind: 'trimester', singular: 'триместр', short: 'тр.', genitive: 'за триместр' };
-
-        return {
-            periodMeta: meta,
-            isFallback: true,
-            periods: [
-                { id: null, number: 1, name: '1 триместр', shortName: '1 тр.', startDate: `${startYear}-09-01`, endDate: `${startYear}-11-30` },
-                { id: null, number: 2, name: '2 триместр', shortName: '2 тр.', startDate: `${startYear}-12-01`, endDate: `${nextY}-02-${febEnd}` },
-                { id: null, number: 3, name: '3 триместр', shortName: '3 тр.', startDate: `${nextY}-03-01`, endDate: `${nextY}-05-31` }
-            ]
-        };
-    }
-
-    function matchDateToPeriod(isoDate, periods) {
-        if (!isoDate || !periods || !periods.length) return null;
-        for (const p of periods) {
-            if (p.startDate && p.endDate && isoDate >= p.startDate && isoDate <= p.endDate) return p;
-        }
-        // Если дата попала в каникулы между периодами — относим к только что завершившемуся периоду
-        for (let i = periods.length - 1; i >= 0; i--) {
-            if (periods[i].startDate && isoDate >= periods[i].startDate) return periods[i];
-        }
-        return periods[0];
-    }
-
-    function matchMarkToPeriod(mark, periods) {
-        if (!periods || !periods.length) return null;
-        const pId = mark.attestation_period_id ?? mark.study_period_id ?? mark.period_id ?? null;
-        if (pId !== null) {
-            const byId = periods.find(p => p.id !== null && String(p.id) === String(pId));
-            if (byId) return byId;
-        }
-        const iso = normalizeIsoDate(mark.date || mark.lesson_date || mark.created_at);
-        return matchDateToPeriod(iso, periods);
-    }
-
-    function detectActivePeriodNum(periods, marks = []) {
-        if (!periods || !periods.length) return 'all';
-        const todayIso = fmtDate(new Date());
-        const exact = periods.find(p => p.startDate && p.endDate && todayIso >= p.startDate && todayIso <= p.endDate);
-        if (exact) return String(exact.number);
-
-        for (let i = periods.length - 1; i >= 0; i--) {
-            if (periods[i].startDate && todayIso >= periods[i].startDate) return String(periods[i].number);
-        }
-
-        if (marks.length) {
-            const usedNums = marks.map(m => matchMarkToPeriod(m, periods)?.number).filter(Boolean);
-            if (usedNums.length) return String(Math.max(...usedNums));
-        }
-        return String(periods[0].number);
     }
 
     function extractFinalMarkValue(fm) {
@@ -1948,7 +1834,7 @@ window.initSchoolExplorer = function () {
 
         const dIso = normalizeIsoDate(fm.updated_at || fm.created_at);
         if (dIso && periods?.length) {
-            const matched = matchDateToPeriod(dIso, periods);
+            const matched = matchMeshMarkPeriod(dIso, periods);
             if (matched) return { kind: 'period', periodNum: matched.number, periodId: matched.id, value: val };
         }
 
@@ -1989,29 +1875,12 @@ window.initSchoolExplorer = function () {
 
     /** Загрузка аттестационных периодов (триместры / четверти / полугодия) с кэшированием в RAM */
     async function fetchAttestationPeriodsSchedule(apsId, psId = null, signal = null) {
-        if (apsId) {
-            const cacheKey = `aps_${apsId}`;
-            if (state.periodsScheduleCache.has(cacheKey)) {
-                return state.periodsScheduleCache.get(cacheKey);
-            }
-            const raw = await marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/attestation_periods_schedules/${apsId}`, 'journalw', signal);
-            const parsed = parseAttestationPeriods(raw);
-            if (parsed && parsed.periods.length) {
-                state.periodsScheduleCache.set(cacheKey, parsed);
-                return parsed;
-            }
-        }
-        if (psId) {
-            const cacheKey = `ps_${psId}`;
-            if (state.periodsScheduleCache.has(cacheKey)) {
-                return state.periodsScheduleCache.get(cacheKey);
-            }
-            const raw = await marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/periods_schedules/${psId}`, 'journalw', signal);
-            const parsed = parseAttestationPeriods(raw);
-            if (parsed && parsed.periods.length) {
-                state.periodsScheduleCache.set(cacheKey, parsed);
-                return parsed;
-            }
+        for (const [pref, id, ep] of [['aps', apsId, 'attestation_periods_schedules'], ['ps', psId, 'periods_schedules']]) {
+            if (!id) continue;
+            const cacheKey = `${pref}_${id}`;
+            if (state.periodsScheduleCache.has(cacheKey)) return state.periodsScheduleCache.get(cacheKey);
+            const parsed = parseMeshPeriods(await marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/${ep}/${id}`, 'journalw', signal));
+            if (parsed?.periods.length) { state.periodsScheduleCache.set(cacheKey, parsed); return parsed; }
         }
         return null;
     }
@@ -2059,25 +1928,8 @@ window.initSchoolExplorer = function () {
             }
         }
 
-        onProgress?.(10, 'Расписание уроков класса...');
-        const now = new Date();
-        const dFrom = new Date(now); dFrom.setDate(now.getDate() - ((now.getDay() || 7) - 1));
-        const dTo = new Date(dFrom); dTo.setDate(dFrom.getDate() + 13);
-        const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
-        const schUrl = `${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&class_unit_id=${cid}&from=${fmt(dFrom)}&to=${fmt(dTo)}&original=true&per_page=300`;
-        const schRaw = await marksApiGet(schUrl, 'journalw', signal);
-        const schList = Array.isArray(schRaw) ? schRaw : (schRaw?.schedule_items || []);
-
-        const allGroupIds = [...new Set(schList.map(x => x.group_id).filter(Boolean))];
+        onProgress?.(15, 'Группы, предметы и учителя класса...');
         const groupTeacherMap = {};
-        schList.forEach(it => {
-            if (it.group_id && it.teacher_name && (!it.replaced || !groupTeacherMap[it.group_id])) {
-                groupTeacherMap[it.group_id] = formatFioShort(it.teacher_name);
-            }
-        });
-
-        onProgress?.(25, 'Каталог официальных предметов и периодов...');
         const groupSubjectMap = {};
         const groupSubjectIdMap = {};
         const subjectIdToName = {};
@@ -2087,42 +1939,66 @@ window.initSchoolExplorer = function () {
         const psIdCounts = new Map();
         const allStudentIds = new Set();
 
-        for (let i = 0; i < allGroupIds.length; i += 50) {
-            if (signal?.aborted) return null;
-            const chunk = allGroupIds.slice(i, i + 50);
-            const gUrl = `${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${chunk.join(',')}&academic_year_id=${state.aid}&with_periods_schedule_id=true&per_page=100`;
-            const gRaw = await marksApiGet(gUrl, 'journalw', signal);
-            const gList = Array.isArray(gRaw) ? gRaw : (gRaw?.groups || []);
-            gList.forEach(g => {
-                const subName = g.subject_name || g.name;
-                groupSubjectMap[g.id] = subName;
-                if (g.subject_id) {
-                    groupSubjectIdMap[g.id] = g.subject_id;
-                    if (subName) subjectIdToName[g.subject_id] = subName;
-                }
-                groupNameMap[g.id] = g.name || g.short_name || '';
-                const sIds = (g.student_ids || []).map(Number);
+        const gUrl = `${getApiBase()}/api/ej/plan/teacher/v1/groups?academic_year_id=${state.aid}&class_unit_id=${cid}&with_periods_schedule_id=true&with_teacher_loads=true&per_page=200`;
+        const gRaw = await marksApiGet(gUrl, 'journalw', signal);
+        let gList = Array.isArray(gRaw) ? gRaw : (gRaw?.groups || []);
+
+        const parseGroup = g => {
+            const subName = g.subject_name || g.name;
+            groupSubjectMap[g.id] = subName;
+            if (g.subject_id) {
+                groupSubjectIdMap[g.id] = g.subject_id;
+                if (subName) subjectIdToName[g.subject_id] = subName;
+            }
+            groupNameMap[g.id] = g.name || g.short_name || '';
+            const sIds = (g.student_ids || []).map(Number).filter(Boolean);
+            if (sIds.length || !groupStudentsMap[g.id]) {
                 groupStudentsMap[g.id] = sIds;
                 sIds.forEach(sid => allStudentIds.add(sid));
+            }
+            if (g.attestation_periods_schedule_id) {
+                const key = String(g.attestation_periods_schedule_id);
+                apsIdCounts.set(key, (apsIdCounts.get(key) || 0) + 1);
+            }
+            if (g.periods_schedule_id) {
+                const key = String(g.periods_schedule_id);
+                psIdCounts.set(key, (psIdCounts.get(key) || 0) + 1);
+            }
+            if (!groupTeacherMap[g.id]) {
+                const t = g.teachers?.[0];
+                const tName = t?.full_name
+                    || (t ? [t.last_name, t.first_name, t.middle_name].filter(Boolean).join(' ').trim() : '')
+                    || t?.fio
+                    || g.teacher_name
+                    || (g.teacher_id && state.teacherMap.get(g.teacher_id))
+                    || (g.teacher_ids?.[0] && state.teacherMap.get(g.teacher_ids[0]));
+                if (tName) groupTeacherMap[g.id] = formatFioShort(tName);
+            }
+        };
 
-                if (g.attestation_periods_schedule_id) {
-                    const key = String(g.attestation_periods_schedule_id);
-                    apsIdCounts.set(key, (apsIdCounts.get(key) || 0) + 1);
-                }
-                if (g.periods_schedule_id) {
-                    const key = String(g.periods_schedule_id);
-                    psIdCounts.set(key, (psIdCounts.get(key) || 0) + 1);
-                }
+        gList.forEach(parseGroup);
+        let allGroupIds = [...new Set(gList.map(g => Number(g.id)).filter(Boolean))];
 
-                if (!groupTeacherMap[g.id]) {
-                    const tName = g.teacher_name
-                        || (g.teachers?.[0]?.name ? `${g.teachers[0].last_name || ''} ${g.teachers[0].first_name || ''} ${g.teachers[0].middle_name || ''}`.trim() : null)
-                        || (g.teachers?.[0]?.fio)
-                        || (g.teacher_id && state.teacherMap.get(g.teacher_id))
-                        || (g.teacher_ids?.[0] && state.teacherMap.get(g.teacher_ids[0]));
-                    if (tName) groupTeacherMap[g.id] = formatFioShort(tName);
+        if (!allGroupIds.length || allGroupIds.some(gid => !groupTeacherMap[gid] || !(groupStudentsMap[gid] || []).length)) {
+            const gRaw2 = await marksApiGet(`${getApiBase()}/api/ej/plan/teacher/v1/groups?academic_year_id=${state.aid}&class_unit_id=${cid}&only_with_teachers=true&per_page=200`, 'journalw', signal).catch(() => null);
+            const gList2 = Array.isArray(gRaw2) ? gRaw2 : (gRaw2?.groups || []);
+            gList2.forEach(parseGroup);
+            allGroupIds = [...new Set([...allGroupIds, ...gList2.map(g => Number(g.id)).filter(Boolean)])];
+        }
+
+        if (!allGroupIds.length) {
+            const now = new Date();
+            const dFrom = new Date(now); dFrom.setDate(now.getDate() - ((now.getDay() || 7) - 1));
+            const dTo = new Date(dFrom); dTo.setDate(dFrom.getDate() + 13);
+            const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            const schRaw = await marksApiGet(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&class_unit_id=${cid}&from=${fmt(dFrom)}&to=${fmt(dTo)}&original=true&per_page=300`, 'journalw', signal).catch(() => []);
+            const schList = Array.isArray(schRaw) ? schRaw : (schRaw?.schedule_items || []);
+            schList.forEach(it => {
+                if (it.group_id && it.teacher_name && (!it.replaced || !groupTeacherMap[it.group_id])) {
+                    groupTeacherMap[it.group_id] = formatFioShort(it.teacher_name);
                 }
             });
+            allGroupIds = [...new Set(schList.map(x => Number(x.group_id)).filter(Boolean))];
         }
 
         onProgress?.(40, 'Загрузка расписания триместров / четвертей...');
@@ -2135,12 +2011,23 @@ window.initSchoolExplorer = function () {
         const primaryPsId = pickMostFrequent(psIdCounts);
         let periodData = await fetchAttestationPeriodsSchedule(primaryApsId, primaryPsId, signal);
 
-        onProgress?.(55, 'Сверка списка учеников класса...');
-        const sIdArr = Array.from(allStudentIds);
+        onProgress?.(55, 'Загрузка списка учеников класса...');
         const pupilsMap = {};
-        for (let i = 0; i < sIdArr.length; i += 60) {
+        const stRaw = await marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles?academic_year_id=${state.aid}&class_unit_ids=${cid}&with_deleted=false&per_page=200`, 'teacherweb', signal).catch(() => null);
+        const stList = Array.isArray(stRaw) ? stRaw : (stRaw?.student_profiles || stRaw?.data || []);
+        stList.forEach(st => {
+            const id = Number(st?.id);
+            if (!id) return;
+            allStudentIds.add(id);
+            const fio = extractStudentFio(st);
+            if (fio) pupilsMap[id] = fio;
+        });
+
+        const sIdArr = Array.from(allStudentIds);
+        const missingNameIds = sIdArr.filter(id => !pupilsMap[id]);
+        for (let i = 0; i < missingNameIds.length; i += 100) {
             if (signal?.aborted) return null;
-            const chunk = sIdArr.slice(i, i + 60);
+            const chunk = missingNameIds.slice(i, i + 100);
             const nRes = await marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${chunk.join(',')}`, 'teacherweb', signal).catch(() => []);
             (Array.isArray(nRes) ? nRes : []).forEach(p => {
                 pupilsMap[p.id || p.profile_id] = p.full_name || `${p.last_name} ${p.first_name}`;
@@ -2171,7 +2058,7 @@ window.initSchoolExplorer = function () {
         const allFinalMarks = await fetchClassFinalMarksByStudents(sIdArr, signal);
 
         if (!periodData || !periodData.periods?.length) {
-            periodData = buildFallbackPeriods(allClassMarks);
+            periodData = buildMeshFallbackPeriods(allClassMarks);
         }
 
         // Дополнительный поиск учителей по создателям выставленных оценок
@@ -2231,7 +2118,7 @@ window.initSchoolExplorer = function () {
         const periodMarks = isAllYear
             ? marks
             : marks.filter(m => {
-                const matched = matchMarkToPeriod(m, periods);
+                const matched = matchMeshMarkPeriod(m, periods);
                 return matched && Number(matched.number) === Number(selectedPeriodObj.number);
             });
 
@@ -2398,7 +2285,7 @@ window.initSchoolExplorer = function () {
 
                 const gradeNum = !isNaN(officialNum)
                     ? officialNum
-                    : (sData.avg !== null ? (sData.avg >= 4.5 ? 5 : sData.avg >= 3.5 ? 4 : sData.avg >= 2.5 ? 3 : 2) : null);
+                    : (sData.avg !== null ? calcExpectedMark(sData.avg) : null);
 
                 if (gradeNum === 5) {
                     pyaterki++;
@@ -2641,41 +2528,7 @@ window.initSchoolExplorer = function () {
         if (!document.getElementById(styleId)) {
             const st = document.createElement('style');
             st.id = styleId;
-            st.textContent = `
-                .msh-ma-tab-btn { padding: 8px 16px; font-size: 13px; font-weight: 700; border: none; background: transparent; color: #64748b; border-bottom: 3px solid transparent; cursor: pointer; transition: all 0.15s; display: inline-flex; align-items: center; gap: 6px; }
-                .msh-ma-tab-btn:hover { color: #7c3aed; }
-                .msh-ma-tab-btn.active { color: #7c3aed; border-bottom-color: #7c3aed; background: #faf5ff; }
-                .msh-ma-chip { padding: 4px 10px; border-radius: 9999px; font-size: 11.5px; font-weight: 600; cursor: pointer; border: 1px solid #e2e8f0; background: #fff; color: #475569; transition: all 0.15s; user-select: none; }
-                .msh-ma-chip:hover { border-color: #cbd5e1; }
-                .msh-ma-chip.active { background: #7c3aed; color: #fff; border-color: #7c3aed; }
-                .msh-period-chip { padding: 4px 10px; border-radius: 9999px; font-size: 11.5px; font-weight: 700; cursor: pointer; border: 1px solid #ddd6fe; background: #faf5ff; color: #6d28d9; transition: all 0.15s; user-select: none; white-space: nowrap; }
-                .msh-period-chip:hover { border-color: #a78bfa; background: #ede9fe; }
-                .msh-period-chip.active { background: #7c3aed; color: #fff; border-color: #7c3aed; box-shadow: 0 2px 6px rgba(124,58,237,0.28); }
-                .msh-ma-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #475569; font-size: 15px; cursor: pointer; box-sizing: border-box; transition: all 0.15s; user-select: none; padding: 0; flex-shrink: 0; }
-                .msh-ma-icon-btn:hover { background: #f1f5f9; border-color: #7c3aed; color: #7c3aed; transform: rotate(45deg); }
-                .msh-ma-icon-btn:active { transform: rotate(180deg) scale(0.92); }
-                .msh-ma-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; }
-                .msh-ma-table thead th { background: #f8fafc; color: #475569; font-weight: 700; padding: 8px 10px; border-bottom: 2px solid #e2e8f0; text-align: left; position: sticky; top: 0; z-index: 20; white-space: nowrap; box-shadow: inset 0 -2px 0 #cbd5e1; }
-                .msh-ma-table thead th.sortable { cursor: pointer; user-select: none; transition: background 0.15s, color 0.15s; }
-                .msh-ma-table thead th.sortable:hover { background: #f1f5f9 !important; }
-                .msh-ma-table td { padding: 7px 10px; border-bottom: 1px solid #f1f5f9; color: #1e293b; white-space: nowrap; }
-                .msh-ma-table tbody tr:hover td { background: #f8fafc !important; }
-                .badge-medal { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
-                .badge-good { background: #dbeafe; color: #1d4ed8; border: 1px solid #bfdbfe; }
-                .badge-warn { background: #ffedd5; color: #c2410c; border: 1px solid #fed7aa; }
-                .badge-risk { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
-                .badge-regular { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
-                .msh-score-pill { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; height: 24px; padding: 0 6px; border-radius: 6px; font-weight: 700; font-size: 12px; box-sizing: border-box; }
-                .msh-final-pill { display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; font-weight: 900; box-sizing: border-box; cursor: help; }
-                .msh-final-pill-est { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 22px; padding: 0 5px; border-radius: 6px; font-weight: 700; font-size: 11px; background: #f8fafc; color: #64748b; border: 1px dashed #cbd5e1; box-sizing: border-box; cursor: help; }
-
-                .msh-ma-profile-compact .mshhlpr-modal-header { padding: 12px 14px !important; border-radius: 8px !important; }
-                .msh-ma-profile-compact .mshhlpr-modal-header h2 { font-size: 16px !important; line-height: 1.25 !important; }
-                .msh-ma-profile-compact .mshhlpr-grid-2 { display: flex !important; flex-direction: column !important; gap: 8px !important; }
-                .msh-ma-profile-compact .mshhlpr-info-card { padding: 10px 12px !important; box-shadow: 0 1px 3px rgba(0,0,0,0.05) !important; border-radius: 8px !important; }
-                .msh-ma-profile-compact .mshhlpr-info-title { font-size: 12px !important; margin-bottom: 6px !important; }
-                .msh-ma-profile-compact .mshhlpr-info-row { font-size: 11.5px !important; gap: 4px !important; }
-            `;
+            st.textContent = `.msh-ma-tab-btn{padding:8px 16px;font-size:13px;font-weight:700;border:none;background:transparent;color:#64748b;border-bottom:3px solid transparent;cursor:pointer;transition:all .15s;display:inline-flex;align-items:center;gap:6px}.msh-ma-tab-btn:hover{color:#7c3aed}.msh-ma-tab-btn.active{color:#7c3aed;border-bottom-color:#7c3aed;background:#faf5ff}.msh-ma-chip{padding:4px 10px;border-radius:9999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid #e2e8f0;background:#fff;color:#475569;transition:all .15s;user-select:none}.msh-ma-chip:hover{border-color:#cbd5e1}.msh-ma-chip.active{background:#7c3aed;color:#fff;border-color:#7c3aed}.msh-period-chip{padding:4px 10px;border-radius:9999px;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid #ddd6fe;background:#faf5ff;color:#6d28d9;transition:all .15s;user-select:none;white-space:nowrap}.msh-period-chip:hover{border-color:#a78bfa;background:#ede9fe}.msh-period-chip.active{background:#7c3aed;color:#fff;border-color:#7c3aed;box-shadow:0 2px 6px rgba(124,58,237,.28)}.msh-ma-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#475569;font-size:15px;cursor:pointer;box-sizing:border-box;transition:all .15s;user-select:none;padding:0;flex-shrink:0}.msh-ma-icon-btn:hover{background:#f1f5f9;border-color:#7c3aed;color:#7c3aed;transform:rotate(45deg)}.msh-ma-icon-btn:active{transform:rotate(180deg) scale(.92)}.msh-ma-table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px}.msh-ma-table thead th{background:#f8fafc;color:#475569;font-weight:700;padding:8px 10px;border-bottom:2px solid #e2e8f0;text-align:left;position:sticky;top:0;z-index:20;white-space:nowrap;box-shadow:inset 0 -2px 0 #cbd5e1}.msh-ma-table thead th.sortable{cursor:pointer;user-select:none;transition:background .15s,color .15s}.msh-ma-table thead th.sortable:hover{background:#f1f5f9!important}.msh-ma-table td{padding:7px 10px;border-bottom:1px solid #f1f5f9;color:#1e293b;white-space:nowrap}.msh-ma-table tbody tr:hover td{background:#f8fafc!important}.badge-medal{background:#fef3c7;color:#b45309;border:1px solid #fde68a}.badge-good{background:#dbeafe;color:#1d4ed8;border:1px solid #bfdbfe}.badge-warn{background:#ffedd5;color:#c2410c;border:1px solid #fed7aa}.badge-risk{background:#fee2e2;color:#b91c1c;border:1px solid #fecaca}.badge-regular{background:#f1f5f9;color:#475569;border:1px solid #e2e8f0}.msh-score-pill{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:24px;padding:0 6px;border-radius:6px;font-weight:700;font-size:12px;box-sizing:border-box}.msh-final-pill{display:inline-flex;align-items:center;justify-content:center;border-radius:6px;font-weight:900;box-sizing:border-box;cursor:help}.msh-final-pill-est{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:22px;padding:0 5px;border-radius:6px;font-weight:700;font-size:11px;background:#f8fafc;color:#64748b;border:1px dashed #cbd5e1;box-sizing:border-box;cursor:help}.msh-ma-profile-compact .mshhlpr-modal-header{padding:12px 14px!important;border-radius:8px!important}.msh-ma-profile-compact .mshhlpr-modal-header h2{font-size:16px!important;line-height:1.25!important}.msh-ma-profile-compact .mshhlpr-grid-2{display:flex!important;flex-direction:column!important;gap:8px!important}.msh-ma-profile-compact .mshhlpr-info-card{padding:10px 12px!important;box-shadow:0 1px 3px rgba(0,0,0,.05)!important;border-radius:8px!important}.msh-ma-profile-compact .mshhlpr-info-title{font-size:12px!important;margin-bottom:6px!important}.msh-ma-profile-compact .mshhlpr-info-row{font-size:11.5px!important;gap:4px!important}`;
             document.head.appendChild(st);
         }
 
@@ -2909,7 +2762,7 @@ window.initSchoolExplorer = function () {
                 // Автовыбор текущего активного периода при первом открытии или если выбранный номер отсутствует в новом классе
                 const hasChosenPeriod = selectedPeriod === 'all' || (selectedPeriod && data.periods?.some(p => String(p.number) === String(selectedPeriod)));
                 if (!userPickedPeriod || !hasChosenPeriod) {
-                    selectedPeriod = detectActivePeriodNum(data.periods, data.marks);
+                    selectedPeriod = String(detectMeshActivePeriod(data.periods, data.marks) || 'all');
                 }
 
                 currentAnalytics = processClassAnalytics(data, selectedPeriod);
@@ -2991,27 +2844,12 @@ window.initSchoolExplorer = function () {
                     res = (a.name || '').localeCompare(b.name || '', 'ru');
                     if (matrixSortDir === 'desc') res = -res;
                 } else if (matrixSortType === 'gpa') {
-                    const hasA = a.gpa !== null && a.gpa !== undefined;
-                    const hasB = b.gpa !== null && b.gpa !== undefined;
-                    if (!hasA && !hasB) res = 0;
-                    else if (!hasA) return 1;
-                    else if (!hasB) return -1;
-                    else {
-                        res = a.gpa - b.gpa;
-                        if (matrixSortDir === 'desc') res = -res;
-                    }
+                    res = cmpNullable(a.gpa, b.gpa, matrixSortDir);
+                    if (res !== 0 && (a.gpa == null || b.gpa == null)) return res;
                 } else if (matrixSortType === 'subject' && matrixSortSubject) {
-                    const sA = getSubjectSortVal(a, matrixSortSubject);
-                    const sB = getSubjectSortVal(b, matrixSortSubject);
-                    const hasA = sA !== null && sA !== undefined;
-                    const hasB = sB !== null && sB !== undefined;
-                    if (!hasA && !hasB) res = 0;
-                    else if (!hasA) return 1;
-                    else if (!hasB) return -1;
-                    else {
-                        res = sA - sB;
-                        if (matrixSortDir === 'desc') res = -res;
-                    }
+                    const sA = getSubjectSortVal(a, matrixSortSubject), sB = getSubjectSortVal(b, matrixSortSubject);
+                    res = cmpNullable(sA, sB, matrixSortDir);
+                    if (res !== 0 && (sA == null || sB == null)) return res;
                 }
 
                 if (res === 0) {
@@ -3148,55 +2986,24 @@ window.initSchoolExplorer = function () {
 
                 const finalColHeader = `За ${periodMeta.singular}`;
 
-                const theadHtml = isAllYear
-                    ? `<tr>
-                            <th>Предмет</th>
-                            <th>Преподаватель</th>
-                            <th style="text-align:center;">Ср. балл</th>
-                            ${periods.map(p => `<th style="text-align:center;" title="${p.name}">${p.shortName}</th>`).join('')}
-                            <th style="text-align:center;" title="Годовая оценка">Год</th>
-                            ${hasAnyExam ? '<th style="text-align:center;" title="Экзамен">Экз.</th>' : ''}
-                            ${hasAnyAttestation ? '<th style="text-align:center;" title="Итоговая аттестация">Итог</th>' : ''}
-                            <th>Текущие оценки</th>
-                            <th style="text-align:center;">Всего</th>
-                       </tr>`
-                    : `<tr>
-                            <th>Предмет</th>
-                            <th>Преподаватель</th>
-                            <th style="text-align:center;">Ср. балл</th>
-                            <th style="text-align:center;" title="Итоговая оценка ${periodMeta.genitive} (или прогноз ≈ по среднему баллу)">${finalColHeader}</th>
-                            <th>Текущие оценки (${periodLabel})</th>
-                            <th style="text-align:center;">Всего</th>
-                       </tr>`;
-
-                const rowsHtml = sortedSubjects.map(s => {
-                    const c = getMarkColor(s.avg);
-                    if (isAllYear) {
-                        return `
-                            <tr>
-                                <td style="font-weight:700;">${s.subj}</td>
-                                <td style="color:#64748b;">${s.teacher}</td>
-                                <td style="text-align:center;"><span class="msh-score-pill" style="background:${c.bg};color:${c.color};border:1px solid ${c.border};">${c.text}</span></td>
-                                ${periods.map(p => `<td style="text-align:center;">${renderFinalMarkBadge(s.finalsByPeriod?.[p.number] ?? null, null, p.name, true)}</td>`).join('')}
-                                <td style="text-align:center;">${renderFinalMarkBadge(s.yearMark, s.expectedFinal, 'Год', true)}</td>
-                                ${hasAnyExam ? `<td style="text-align:center;">${renderFinalMarkBadge(s.examMark, null, 'Экзамен', true)}</td>` : ''}
-                                ${hasAnyAttestation ? `<td style="text-align:center;">${renderFinalMarkBadge(s.attestationMark, null, 'Итоговая', true)}</td>` : ''}
-                                <td style="font-family:'Segoe UI',monospace;font-size:13px;letter-spacing:0.5px;">${s.str}</td>
-                                <td style="color:#64748b;text-align:center;">${s.count}</td>
-                            </tr>
-                        `;
-                    }
-                    return `
-                        <tr>
-                            <td style="font-weight:700;">${s.subj}</td>
-                            <td style="color:#64748b;">${s.teacher}</td>
-                            <td style="text-align:center;"><span class="msh-score-pill" style="background:${c.bg};color:${c.color};border:1px solid ${c.border};">${c.text}</span></td>
-                            <td style="text-align:center;">${renderFinalMarkBadge(s.finalMark, s.expectedFinal, periodLabel)}</td>
-                            <td style="font-family:'Segoe UI',monospace;font-size:13px;letter-spacing:0.5px;">${s.str}</td>
-                            <td style="color:#64748b;text-align:center;">${s.count}</td>
-                        </tr>
-                    `;
-                }).join('');
+                const buildSubjectTable = (list, forPrint) => {
+                    const pCols = isAllYear
+                        ? `${periods.map(p => `<th style="text-align:center;"${forPrint ? '' : ` title="${p.name}"`}>${p.shortName}</th>`).join('')}<th style="text-align:center;"${forPrint ? '' : ' title="Годовая оценка"'}>Год</th>${!forPrint && hasAnyExam ? '<th style="text-align:center;" title="Экзамен">Экз.</th>' : ''}${!forPrint && hasAnyAttestation ? '<th style="text-align:center;" title="Итоговая аттестация">Итог</th>' : ''}`
+                        : `<th style="${forPrint ? 'width:11%;' : ''}text-align:center;"${forPrint ? '' : ` title="Итоговая оценка ${periodMeta.genitive} (или прогноз ≈ по среднему баллу)"`}>${finalColHeader}</th>`;
+                    const head = `<tr><th${forPrint ? ` style="width:${isAllYear ? 24 : 25}%;"` : ''}>Предмет</th><th${forPrint ? ` style="width:${isAllYear ? 20 : 22}%;"` : ''}>Преподаватель</th><th style="${forPrint ? `width:${isAllYear ? 9 : 10}%;` : ''}text-align:center;">Ср. балл</th>${pCols}<th>Текущие оценки${forPrint ? '' : (isAllYear ? '' : ` (${periodLabel})`)}</th>${forPrint ? '' : '<th style="text-align:center;">Всего</th>'}</tr>`;
+                    const rows = list.map(s => {
+                        const c = getMarkColor(s.avg);
+                        const avgCell = forPrint
+                            ? `<td style="text-align:center;font-weight:bold;">${s.avg !== null ? s.avg.toFixed(2) : '—'}</td>`
+                            : `<td style="text-align:center;"><span class="msh-score-pill" style="background:${c.bg};color:${c.color};border:1px solid ${c.border};">${c.text}</span></td>`;
+                        const midCells = isAllYear
+                            ? `${periods.map(p => `<td style="text-align:center;${forPrint ? 'font-weight:bold;' : ''}">${forPrint ? (s.finalsByPeriod?.[p.number] || '—') : renderFinalMarkBadge(s.finalsByPeriod?.[p.number] ?? null, null, p.name, true)}</td>`).join('')}<td style="text-align:center;${forPrint ? 'font-weight:bold;' : ''}">${forPrint ? (s.yearMark || '—') : renderFinalMarkBadge(s.yearMark, s.expectedFinal, 'Год', true)}</td>${!forPrint && hasAnyExam ? `<td style="text-align:center;">${renderFinalMarkBadge(s.examMark, null, 'Экзамен', true)}</td>` : ''}${!forPrint && hasAnyAttestation ? `<td style="text-align:center;">${renderFinalMarkBadge(s.attestationMark, null, 'Итоговая', true)}</td>` : ''}`
+                            : `<td style="text-align:center;${forPrint ? 'font-weight:bold;' : ''}">${forPrint ? (s.finalMark ?? (s.expectedFinal ? `≈${s.expectedFinal}` : '—')) : renderFinalMarkBadge(s.finalMark, s.expectedFinal, periodLabel)}</td>`;
+                        return `<tr><td${forPrint ? '' : ' style="font-weight:700;"'}>${forPrint ? `<b>${s.subj}</b>` : s.subj}</td><td${forPrint ? '' : ' style="color:#64748b;"'}>${s.teacher}</td>${avgCell}${midCells}<td style="font-family:'Segoe UI',monospace;font-size:${forPrint ? (isAllYear ? 12 : 12.5) : 13}px;${forPrint ? '' : 'letter-spacing:0.5px;'}">${s.str}</td>${forPrint ? '' : `<td style="color:#64748b;text-align:center;">${s.count}</td>`}</tr>`;
+                    }).join('');
+                    return { head, rows };
+                };
+                const { head: theadHtml, rows: rowsHtml } = buildSubjectTable(sortedSubjects, false);
 
                 detailsDiv.innerHTML = `
                     <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 18px;display:flex;align-items:center;justify-content:space-between;gap:14px;box-shadow:0 1px 3px rgba(0,0,0,0.05);flex-shrink:0;">
@@ -3249,76 +3056,14 @@ window.initSchoolExplorer = function () {
                 };
 
                 detailsDiv.querySelector('#msh-print-st-btn').onclick = () => {
-                    const printSubjects = sortedSubjects.filter(s => s.count > 0 || s.hasAnyFinal);
-                    const printHead = isAllYear
-                        ? `<tr>
-                            <th style="width:24%;">Предмет</th>
-                            <th style="width:20%;">Преподаватель</th>
-                            <th style="width:9%;text-align:center;">Ср. балл</th>
-                            ${periods.map(p => `<th style="text-align:center;">${p.shortName}</th>`).join('')}
-                            <th style="text-align:center;">Год</th>
-                            <th>Текущие оценки</th>
-                           </tr>`
-                        : `<tr>
-                            <th style="width:25%;">Предмет</th>
-                            <th style="width:22%;">Преподаватель</th>
-                            <th style="width:10%;text-align:center;">Ср. балл</th>
-                            <th style="width:11%;text-align:center;">${finalColHeader}</th>
-                            <th>Текущие оценки</th>
-                           </tr>`;
-
-                    const printRows = printSubjects.map(s => {
-                        if (isAllYear) {
-                            return `
-                                <tr>
-                                    <td><b>${s.subj}</b></td>
-                                    <td>${s.teacher}</td>
-                                    <td style="text-align:center;font-weight:bold;">${s.avg !== null ? s.avg.toFixed(2) : '—'}</td>
-                                    ${periods.map(p => `<td style="text-align:center;font-weight:bold;">${s.finalsByPeriod?.[p.number] || '—'}</td>`).join('')}
-                                    <td style="text-align:center;font-weight:bold;">${s.yearMark || '—'}</td>
-                                    <td style="font-family:'Segoe UI',monospace;font-size:12px;">${s.str}</td>
-                                </tr>
-                            `;
-                        }
-                        return `
-                            <tr>
-                                <td><b>${s.subj}</b></td>
-                                <td>${s.teacher}</td>
-                                <td style="text-align:center;font-weight:bold;">${s.avg !== null ? s.avg.toFixed(2) : '—'}</td>
-                                <td style="text-align:center;font-weight:bold;">${s.finalMark ?? (s.expectedFinal ? `≈${s.expectedFinal}` : '—')}</td>
-                                <td style="font-family:'Segoe UI',monospace;font-size:12.5px;">${s.str}</td>
-                            </tr>
-                        `;
-                    }).join('');
-
+                    const { head: printHead, rows: printRows } = buildSubjectTable(sortedSubjects.filter(s => s.count > 0 || s.hasAnyFinal), true);
                     const printFrame = document.createElement('iframe');
                     printFrame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
                     document.body.appendChild(printFrame);
 
                     const doc = printFrame.contentWindow.document;
                     doc.open();
-                    doc.write(`
-                        <!DOCTYPE html>
-                        <html><head><meta charset="utf-8"><title>Ведомость успеваемости - ${studentObj.name}</title>
-                        <style>
-                            @page { size: A4 portrait; margin: 12mm 10mm 12mm 10mm; }
-                            @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
-                            body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; padding: 0; margin: 0; }
-                            h2 { margin: 0 0 6px 0; font-size: 19px; }
-                            .meta { font-size: 13px; color: #64748b; margin-bottom: 12px; }
-                            .gpa { display: inline-block; padding: 4px 10px; background: #f8fafc; border-left: 4px solid #7c3aed; font-size: 14px; margin-bottom: 12px; border-radius: 4px; }
-                            table { width: 100%; border-collapse: collapse; font-size: 12px; }
-                            th { background: #f1f5f9; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; text-align: left; }
-                            td { padding: 6px 8px; border-bottom: 1px solid #e2e8f0; }
-                            .footer { margin-top: 35px; font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; }
-                        </style></head><body>
-                        <h2>Ведомость успеваемости: ${studentObj.name}</h2>
-                        <div class="meta">Класс: <b>${currentCacheData.className}</b> | Период: <b>${periodLabel}${periodRangeStr}</b> | Кл. руководитель: <b>${currentCacheData.mentorName}</b> | Дата: <b>${new Date().toLocaleDateString('ru-RU')}</b></div>
-                        <div class="gpa">Средний балл (Ср. б): <b style="font-size:16px;color:#7c3aed;">${studentObj.gpa !== null ? studentObj.gpa.toFixed(2) : '—'}</b></div>
-                        <table><thead>${printHead}</thead><tbody>${printRows}</tbody></table>
-                        <div class="footer"><span>Сформировано с помощью «МЭШ Помогатор»</span><span>Подпись родителя: _________________________</span></div>
-                        </body></html>
-                    `);
+                    doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Ведомость успеваемости - ${studentObj.name}</title><style>@page{size:A4 portrait;margin:12mm 10mm}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1e293b;padding:0;margin:0}h2{margin:0 0 6px;font-size:19px}.meta{font-size:13px;color:#64748b;margin-bottom:12px}.gpa{display:inline-block;padding:4px 10px;background:#f8fafc;border-left:4px solid #7c3aed;font-size:14px;margin-bottom:12px;border-radius:4px}table{width:100%;border-collapse:collapse;font-size:12px}th{background:#f1f5f9;padding:7px 8px;border-bottom:2px solid #cbd5e1;text-align:left}td{padding:6px 8px;border-bottom:1px solid #e2e8f0}.footer{margin-top:35px;font-size:11px;color:#94a3b8;display:flex;justify-content:space-between}</style></head><body><h2>Ведомость успеваемости: ${studentObj.name}</h2><div class="meta">Класс: <b>${currentCacheData.className}</b> | Период: <b>${periodLabel}${periodRangeStr}</b> | Кл. руководитель: <b>${currentCacheData.mentorName}</b> | Дата: <b>${new Date().toLocaleDateString('ru-RU')}</b></div><div class="gpa">Средний балл (Ср. б): <b style="font-size:16px;color:#7c3aed;">${studentObj.gpa !== null ? studentObj.gpa.toFixed(2) : '—'}</b></div><table><thead>${printHead}</thead><tbody>${printRows}</tbody></table><div class="footer"><span>Сформировано с помощью «МЭШ Помогатор»</span><span>Подпись родителя: _________________________</span></div></body></html>`);
                     doc.close();
 
                     setTimeout(() => {
@@ -3338,11 +3083,7 @@ window.initSchoolExplorer = function () {
                     </div>
                 `;
 
-                let live = state.studentProfileCache.get(studentObj.id);
-                if (!live) {
-                    live = await marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${studentObj.id}?with_user_info=true&with_attendances_count=true`, 'teacherweb').catch(() => null);
-                    if (live) state.studentProfileCache.set(studentObj.id, live);
-                }
+                const live = await getLiveStudentProfile(studentObj.id, null, true);
 
                 if (!profilePane || String(selectedStudentId) !== String(studentObj.id)) return;
 
@@ -3504,7 +3245,7 @@ window.initSchoolExplorer = function () {
                                         : '';
                                     return `<td style="text-align:center;"><div style="display:inline-flex;align-items:center;justify-content:center;gap:3px;">${avgHtml}${renderFinalMarkBadge(sd.finalMark, sd.expectedFinal, periodLabel, true)}</div></td>`;
                                 }
-                                return `<td style="text-align:center;"><span class="msh-score-pill" style="background:${col.bg};color:${col.border};border:1px solid ${col.border};font-size:11.5px;">${col.text}</span></td>`;
+                                return `<td style="text-align:center;"><span class="msh-score-pill" style="background:${col.bg};color:${col.color};border:1px solid ${col.border};font-size:11.5px;">${col.text}</span></td>`;
                             }).join('')}
                         </tr>
                     `;
@@ -3592,7 +3333,7 @@ window.initSchoolExplorer = function () {
             const getSampleCache = () => currentCacheData || parClasses.map(c => state.marksCache.get(c.id)).find(Boolean) || null;
             const sample = getSampleCache();
             if (sample && !selectedPeriod) {
-                selectedPeriod = detectActivePeriodNum(sample.periods, sample.marks);
+                selectedPeriod = String(detectMeshActivePeriod(sample.periods, sample.marks) || 'all');
             }
             if (sample) renderPeriodBar(sample);
 
@@ -3644,7 +3385,7 @@ window.initSchoolExplorer = function () {
                 parClasses.forEach(cls => {
                     const cData = state.marksCache.get(cls.id);
                     if (cData && cData.cacheVersion === MARKS_CACHE_VERSION) {
-                        if (!selectedPeriod) selectedPeriod = detectActivePeriodNum(cData.periods, cData.marks);
+                        if (!selectedPeriod) selectedPeriod = String(detectMeshActivePeriod(cData.periods, cData.marks) || 'all');
                         const analytics = processClassAnalytics(cData, selectedPeriod || 'all');
                         loadedList.push({ cls, cData, analytics });
                     }
@@ -3792,44 +3533,21 @@ window.initSchoolExplorer = function () {
 
                 list.sort((a, b) => {
                     let res = 0;
-                    if (teacherSortCol === 'teacher') {
-                        res = (a.teacher || '').localeCompare(b.teacher || '', 'ru');
-                    } else if (teacherSortCol === 'subject') {
-                        res = (a.subject || '').localeCompare(b.subject || '', 'ru');
-                    } else if (teacherSortCol === 'avg') {
-                        const hasA = a.avg !== null && a.avg !== undefined;
-                        const hasB = b.avg !== null && b.avg !== undefined;
-                        if (!hasA && !hasB) res = 0;
-                        else if (!hasA) return 1;
-                        else if (!hasB) return -1;
-                        else {
-                            res = a.avg - b.avg;
-                            if (teacherSortDir === 'desc') res = -res;
-                        }
-                        if (res === 0) return (a.subject || '').localeCompare(b.subject || '', 'ru');
-                        return res;
-                    } else if (teacherSortCol === 'marksCount') {
-                        res = (a.marksCount || 0) - (b.marksCount || 0);
-                    } else if (teacherSortCol === 'mps') {
-                        res = (a.marksPerStudent || 0) - (b.marksPerStudent || 0);
-                    } else if (teacherSortCol === 'finals') {
-                        res = (a.finalPostedCount || 0) - (b.finalPostedCount || 0);
-                    } else if (teacherSortCol === 'distrib') {
-                        const tA = a.marksCount || 1;
-                        const tB = b.marksCount || 1;
-                        const qA = ((a.marksCounts?.['5'] || 0) + (a.marksCounts?.['4'] || 0)) / tA;
-                        const qB = ((b.marksCounts?.['5'] || 0) + (b.marksCounts?.['4'] || 0)) / tB;
+                    if (teacherSortCol === 'teacher') res = (a.teacher || '').localeCompare(b.teacher || '', 'ru');
+                    else if (teacherSortCol === 'subject') res = (a.subject || '').localeCompare(b.subject || '', 'ru');
+                    else if (teacherSortCol === 'avg') {
+                        res = cmpNullable(a.avg, b.avg, teacherSortDir);
+                        return res !== 0 ? res : (a.subject || '').localeCompare(b.subject || '', 'ru');
+                    } else if (teacherSortCol === 'marksCount') res = (a.marksCount || 0) - (b.marksCount || 0);
+                    else if (teacherSortCol === 'mps') res = (a.marksPerStudent || 0) - (b.marksPerStudent || 0);
+                    else if (teacherSortCol === 'finals') res = (a.finalPostedCount || 0) - (b.finalPostedCount || 0);
+                    else if (teacherSortCol === 'distrib') {
+                        const qA = ((a.marksCounts?.['5'] || 0) + (a.marksCounts?.['4'] || 0)) / (a.marksCount || 1);
+                        const qB = ((b.marksCounts?.['5'] || 0) + (b.marksCounts?.['4'] || 0)) / (b.marksCount || 1);
                         res = qA - qB;
                     }
-
                     if (teacherSortDir === 'desc') res = -res;
-
-                    if (res === 0) {
-                        const subCmp = (a.subject || '').localeCompare(b.subject || '', 'ru');
-                        if (subCmp !== 0) return subCmp;
-                        return (a.teacher || '').localeCompare(b.teacher || '', 'ru');
-                    }
-                    return res;
+                    return res !== 0 ? res : ((a.subject || '').localeCompare(b.subject || '', 'ru') || (a.teacher || '').localeCompare(b.teacher || '', 'ru'));
                 });
 
                 if (!list.length) {

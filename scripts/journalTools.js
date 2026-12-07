@@ -6,42 +6,38 @@ window.initJournalTools = function () {
 
     // --- УТИЛИТЫ И КЭШ ---
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    const logMW = (...a) => console.log('[МЭШ][journalTools][modalWindows]', ...a);
     const logCL = (...a) => console.log('[МЭШ][journalTools][classLists]', ...a);
     const logMV = (...a) => console.log('[МЭШ][journalTools][marksValidator]', ...a);
-    const logSC = (...a) => console.log('[МЭШ][journalTools][studentCard]', ...a);
 
-    const TEST_BIRTHDAY_DATE = null;
     let lastGroupId = null;
-    let classCache = { groupId: null, classUnitId: null, className: "", mentorName: "", profiles: [], absentIds: [], isLoaded: false, isLoading: false, classLevelId: null };
+    let lastResolvedAid = null;
+    let schoolRounding = null;
+    let schoolRoundingAid = null;
+    let classCache = { groupId: null, aid: null, classUnitId: null, className: "", mentorName: "", groupData: null, profiles: [], absentIds: [], isLoaded: false, isLoading: false, promise: null, classLevelId: null };
     let rouletteState = { participants: [], excluded: [], currentRotation: 0, isSpinning: false };
     let schoolCatalogCache = {
         profileId: null,
         schoolId: null,
+        myFio: "",
         isLoaded: false,
         isLoading: false,
         failCount: 0,
         disabled: false,
         promise: null,
-        classMap: new Map(),
-        classCodeMap: new Map(),
-        classNameMap: new Map(),
         teacherMap: new Map()
     };
     const mentorLoading = new Set();
     const mentorResolved = new Map();
-    const mentorFailCounts = new Map();
     
-    let valCfg = null, valCfgLoading = false; 
+    let valCfg = null;
     let valState = { mode: null, running: false, abort: false, sig: "" };
-    let valCache = { grp: null }; 
+    let valCache = { grp: null };
     let cellMarksCache = {}, isMuted = false;
-    let silentMarkTimeout = null;
 
-    const getSuperscript = w => {
-        const map = { '1': '', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹' };
-        return String(w) in map ? map[String(w)] : `^${w}`;
-    };
+    let changesCfg = { isActive: false };
+    let changesState = { groupId: null, loading: false, loaded: false, abortCtrl: null, cellMap: new Map(), lessonCellMap: new Map(), lessonDates: new Map(), statusText: "", lastLogSig: "" };
+
+    const getSuperscript = w => (typeof getMeshSup === 'function' ? getMeshSup(w) : `^${w}`);
 
     const chunkArray = (arr, size) => Array.from({ length: Math.ceil(arr.length / size) }, (_, i) => arr.slice(i * size, i * size + size).join(', ')).join(',\n  ');
 
@@ -117,32 +113,60 @@ window.initJournalTools = function () {
 
     const getGroupId = () => location.href.match(/\/journal\/(?:[a-zA-Z-]+\/)?(\d+)/)?.[1];
     
-    function getPageAcademicYearId() {
-        try {
-            const resources = performance.getEntriesByType('resource');
-            for (let i = resources.length - 1; i >= 0; i--) {
-                const match = resources[i].name.match(/[?&]academic_year_id=(\d+)/);
-                if (match) return match[1];
-            }
-        } catch (e) {}
-        return new URLSearchParams(location.search).get('academic_year_id') || "";
+    async function ensureRoundingLoaded(aid) {
+        const targetAid = String(aid || lastResolvedAid || '14');
+        if (schoolRounding && schoolRoundingAid === targetAid) return schoolRounding;
+        if (typeof getMeshSchoolRounding === 'function') {
+            schoolRounding = await getMeshSchoolRounding(schoolCatalogCache.schoolId || null, targetAid);
+            schoolRoundingAid = targetAid;
+        }
+        return schoolRounding;
+    }
+
+    function calcRoundMark(avg) {
+        if (typeof roundMeshMark === 'function') return roundMeshMark(avg, schoolRounding);
+        return avg <= 2.5 ? 2 : avg <= 3.5 ? 3 : avg <= 4.5 ? 4 : 5;
+    }
+
+    function getRoundingLegend() {
+        const t = typeof getMeshMarkThresholds === 'function'
+            ? getMeshMarkThresholds(schoolRounding)
+            : { max2: 2.50, min3: 2.51, max3: 3.50, min4: 3.51, max4: 4.50, min5: 4.51 };
+        const f = n => Number(n).toFixed(2).replace('.', ',');
+        return `  - до ${f(t.max2)} => 2\n  - от ${f(t.min3)} до ${f(t.max3)} => 3\n  - от ${f(t.min4)} до ${f(t.max4)} => 4\n  - от ${f(t.min5)} => 5`;
     }
 
     async function getHeaders() {
         const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
         let token = auth?.token, profileId = auth?.profileId, aid = auth?.aid;
         if (!token) throw new Error('Сессионные токены не найдены');
-        
-        const finalAid = aid || getPageAcademicYearId() || new URLSearchParams(location.search).get('academic_year_id') || "14";
-        
+        if (!profileId && typeof getMeshSessionInfo === 'function') {
+            const info = await getMeshSessionInfo({ token });
+            profileId = info?.profileId || '';
+        }
+
+        const finalAid = (typeof resolveMeshAcademicYearId === 'function')
+            ? await resolveMeshAcademicYearId(aid)
+            : (aid || new URLSearchParams(location.search).get('academic_year_id') || "14");
+
+        if (lastResolvedAid && lastResolvedAid !== finalAid) {
+            classCache = { groupId: null, aid: null, classUnitId: null, className: "", mentorName: "", groupData: null, profiles: [], absentIds: [], isLoaded: false, isLoading: false, promise: null, classLevelId: null };
+            mentorResolved.clear();
+            csCache.clear();
+            valState.sig = "";
+            schoolRounding = null;
+            schoolRoundingAid = null;
+        }
+        lastResolvedAid = finalAid;
+
         const h = { 
             "authorization": `Bearer ${token}`, 
-            "profile-id": profileId || "", 
+            "profile-id": String(profileId || ""), 
             "x-mes-hostid": "9", 
             "x-mes-roleid": "9", 
-            "content-type": "application/json" 
+            "content-type": "application/json",
+            "aid": String(finalAid)
         };
-        if (finalAid) h["aid"] = String(finalAid);
         return h;
     }
 
@@ -151,7 +175,7 @@ window.initJournalTools = function () {
         if (!groupId) return classCache.absentIds || [];
         try {
             const h = await getHeaders();
-            const targetAid = h.aid || "13";
+            const targetAid = h.aid;
             const lvl = classCache.classLevelId || classCache.profiles.find(p => p.classLevelId)?.classLevelId;
             if (!lvl) return classCache.absentIds || [];
 
@@ -181,87 +205,94 @@ window.initJournalTools = function () {
 
     // --- ФОНОВАЯ ЗАГРУЗКА КЛАССА ---
     async function ensureClassLoaded(groupId) {
-        if (!groupId || (classCache.groupId === groupId && (classCache.isLoaded || classCache.isLoading))) return;
-        
-        classCache = { groupId, classUnitId: null, className: "", mentorName: (classCache.groupId === groupId ? classCache.mentorName : ""), profiles: [], absentIds: [], isLoaded: false, isLoading: true, classLevelId: null };
-        try {
-            const h = await getHeaders();
-            const d = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
-            
-            classCache.classUnitId = d.class_unit_id || d.class_unit?.id || null;
-            classCache.className = d.class_unit_name || d.name || "";
+        if (!groupId) return;
+        if (classCache.groupId === groupId && classCache.isLoading && classCache.promise) {
+            return classCache.promise;
+        }
+        if (classCache.groupId === groupId && classCache.isLoaded && classCache.aid === lastResolvedAid) {
+            return;
+        }
 
-            let profs = [];
+        classCache = { groupId, aid: lastResolvedAid, classUnitId: null, className: "", mentorName: (classCache.groupId === groupId ? classCache.mentorName : ""), groupData: null, profiles: [], absentIds: [], isLoaded: false, isLoading: true, promise: null, classLevelId: null };
 
-            // 1. Обычный активный класс
-            if (d.student_ids && d.student_ids.length > 0) {
-                profs = (await Promise.all(d.student_ids.map(async id => {
-                    try {
-                        const pData = await (await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${id}?with_user_info=true&with_archived_groups=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json();
-                        const p = pData.user || pData.person || pData;
-                        
-                        if (!classCache.classUnitId && pData?.class_unit?.id) {
-                            classCache.classUnitId = pData.class_unit.id;
+        classCache.promise = (async () => {
+            try {
+                const h = await getHeaders();
+                classCache.aid = h.aid;
+                ensureRoundingLoaded(h.aid).then(() => highlights()).catch(() => {});
+
+                const d = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
+                classCache.groupData = d;
+                classCache.classUnitId = d.class_unit_id || d.class_unit?.id || null;
+                classCache.className = d.class_unit_name || d.name || "";
+
+                const rawList = [];
+                const sIds = Array.isArray(d.student_ids) ? d.student_ids.filter(Boolean) : [];
+                if (sIds.length > 0) {
+                    for (let i = 0; i < sIds.length; i += 100) {
+                        const chunk = sIds.slice(i, i + 100);
+                        const res = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles?ids=${chunk.join(',')}&academic_year_id=${h.aid}&with_user_info=true&with_mentors=true&with_parents=true&with_attendances_count=true&with_archived_groups=true&per_page=150`, {
+                            headers: { ...h, "x-mes-subsystem": "teacherweb" }
+                        });
+                        if (res.ok) {
+                            const json = await res.json();
+                            const arr = Array.isArray(json) ? json : (json?.student_profiles || json?.data || []);
+                            rawList.push(...arr);
                         }
-                        if (!classCache.className && pData?.class_unit?.name) {
-                            classCache.className = pData.class_unit.name;
-                        }
-
-                        return p?.last_name ? { 
-                            id, 
-                            name: `${p.last_name} ${p.first_name} ${p.middle_name || ''}`.trim(), 
-                            shortName: `${p.last_name} ${p.first_name}`.trim(), 
-                            classLevelId: pData.class_unit?.class_level_id || d.class_level_id,
-                            birthDate: p.birth_date || null
-                        } : null;
-                    } catch { return null; }
-                }))).filter(Boolean);
-            } 
-            // 2. Архивный класс
-            else {
-                try {
-                    const archRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles?group_ids=${groupId}&with_archived_groups=true&with_user_info=true&per_page=150`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } });
+                    }
+                } else {
+                    const archRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles?group_ids=${groupId}&academic_year_id=${h.aid}&with_user_info=true&with_mentors=true&with_parents=true&with_attendances_count=true&with_archived_groups=true&per_page=150`, {
+                        headers: { ...h, "x-mes-subsystem": "teacherweb" }
+                    });
                     if (archRes.ok) {
                         const archList = await archRes.json();
-                        const rawList = Array.isArray(archList) ? archList : (archList.student_profiles || []);
-                        profs = rawList.map(pData => {
-                            const p = pData.user || pData.person || pData;
-                            if (!classCache.classUnitId && pData?.class_unit?.id) {
-                                classCache.classUnitId = pData.class_unit.id;
-                            }
-                            return p?.last_name ? {
-                                id: pData.id,
-                                name: `${p.last_name} ${p.first_name} ${p.middle_name || ''}`.trim(),
-                                shortName: `${p.last_name} ${p.first_name}`.trim(),
-                                classLevelId: pData.class_unit?.class_level_id || d.class_level_id,
-                                birthDate: p.birth_date || null
-                            } : null;
-                        }).filter(Boolean);
+                        const arr = Array.isArray(archList) ? archList : (archList?.student_profiles || archList?.data || []);
+                        rawList.push(...arr);
                     }
-                } catch (errArch) {}
-            }
+                }
 
-            profs.sort((a, b) => a.name.localeCompare(b.name));
-            classCache.profiles = profs;
-            classCache.absentIds = [];
+                console.log('[МЭШ][journalTools][API] Пакетная загрузка профилей класса (1 запрос вместо N):', { groupId, count: rawList.length });
 
-            const lvl = profs.find(p => p.classLevelId)?.classLevelId || d.class_level_id;
-            classCache.classLevelId = lvl;
-            if (lvl) {
-                await fetchTodayAttendances(groupId);
+                const profs = rawList.map(pData => {
+                    const p = pData.user || pData.person || pData;
+                    if (!classCache.classUnitId && pData?.class_unit?.id) classCache.classUnitId = pData.class_unit.id;
+                    if (!classCache.className && pData?.class_unit?.name) classCache.className = pData.class_unit.name;
+                    if (!classCache.mentorName) {
+                        const m = findMentorInList(pData.mentors)
+                            || findMentorInList(pData.class_unit?.mentors)
+                            || findMentorInList(pData.curators)
+                            || findMentorInList(pData.mentor);
+                        if (m) classCache.mentorName = m;
+                    }
+                    return p?.last_name ? {
+                        id: pData.id,
+                        name: `${p.last_name} ${p.first_name} ${p.middle_name || ''}`.trim(),
+                        shortName: `${p.last_name} ${p.first_name}`.trim(),
+                        classLevelId: pData.class_unit?.class_level_id || d.class_level_id,
+                        birthDate: p.birth_date || null,
+                        raw: pData
+                    } : null;
+                }).filter(Boolean);
+
+                profs.sort((a, b) => a.name.localeCompare(b.name));
+                classCache.profiles = profs;
+                classCache.absentIds = [];
+
+                const lvl = profs.find(p => p.classLevelId)?.classLevelId || d.class_level_id;
+                classCache.classLevelId = lvl;
+                if (lvl) {
+                    await fetchTodayAttendances(groupId);
+                }
+                classCache.isLoaded = true;
+            } catch (e) {
+                logCL('Ошибка списков:', e?.message || e);
+                classCache.isLoaded = true;
+            } finally {
+                classCache.isLoading = false;
             }
-            if (!classCache.mentorName && (classCache.classUnitId || classCache.className)) {
-                getMentorByClass(classCache.classUnitId, classCache.className, h).then(m => {
-                    if (m && m !== 'Не назначен') classCache.mentorName = m;
-                }).catch(() => {});
-            }
-            classCache.isLoaded = true;
-        } catch (e) { 
-            logCL('Ошибка списков:', e?.message || e); 
-            classCache.isLoaded = true;
-        } finally { 
-            classCache.isLoading = false; 
-        }
+        })();
+
+        return classCache.promise;
     }
 
     // --- 1. ПАНЕЛЬ UI И АДАПТИВНЫЙ САЙДБАР ---
@@ -281,187 +312,30 @@ window.initJournalTools = function () {
             const fix = document.createElement('style');
             fix.id = 'mshhlpr-sidebar-scroll-fix';
             fix.textContent = `
-                /* Динамический отступ журнала под актуальную ширину сайдбара */
-                .GMR0YmfCRS7L64NE4EFF.mshhlpr-has-sidebar-expanded {
-                    min-height: calc(100vh - 140px) !important;
-                    padding-right: var(--msh-sb-pad, clamp(245px, 20vw, 340px)) !important;
-                    transition: padding-right 0.25s cubic-bezier(0.4, 0, 0.2, 1) !important;
-                }
-                .GMR0YmfCRS7L64NE4EFF.mshhlpr-has-sidebar-collapsed {
-                    padding-right: 0px !important;
-                }
-
-                /* Развернутое состояние */
-                #mshhlpr-journal-sidebar.mshhlpr-sidebar-expanded {
-                    width: var(--msh-sb-w, clamp(230px, 19vw, 320px)) !important;
-                    max-height: min(calc(100% - 20px), calc(100vh - 145px)) !important;
-                    display: flex !important;
-                    flex-direction: column !important;
-                    border-radius: 14px !important;
-                }
-                #mshhlpr-journal-sidebar.mshhlpr-sidebar-expanded #mshhlpr-sidebar-expanded-content {
-                    height: 100% !important;
-                    max-height: 100% !important;
-                    min-height: 0 !important;
-                    display: flex !important;
-                    flex-direction: column !important;
-                    overflow: hidden !important;
-                }
-                #mshhlpr-journal-sidebar.mshhlpr-sidebar-expanded #mshhlpr-sidebar-collapsed-content {
-                    display: none !important;
-                }
-
-                /* Свернутое состояние (круглая кнопка со значком 🛠️ на всю площадь) */
-                #mshhlpr-journal-sidebar.mshhlpr-sidebar-collapsed {
-                    width: 44px !important;
-                    height: 44px !important;
-                    min-height: 44px !important;
-                    max-height: 44px !important;
-                    border-radius: 50% !important;
-                    cursor: pointer !important;
-                    overflow: hidden !important;
-                    padding: 0 !important;
-                }
-                #mshhlpr-journal-sidebar.mshhlpr-sidebar-collapsed #mshhlpr-sidebar-expanded-content {
-                    display: none !important;
-                    pointer-events: none !important;
-                }
-                #mshhlpr-journal-sidebar.mshhlpr-sidebar-collapsed #mshhlpr-sidebar-collapsed-content {
-                    display: flex !important;
-                    align-items: center !important;
-                    justify-content: center !important;
-                    width: 44px !important;
-                    height: 44px !important;
-                    font-size: 20px !important;
-                    background: var(--mshhlpr-primary-gradient) !important;
-                    cursor: pointer !important;
-                    user-select: none !important;
-                    pointer-events: auto !important;
-                }
-
-                /* Внутренний скролл тела панели */
-                #mshhlpr-journal-sidebar #mshhlpr-sidebar-body {
-                    flex: 1 1 auto !important;
-                    min-height: 0 !important;
-                    max-height: none !important;
-                    overflow-y: auto !important;
-                    overflow-x: hidden !important;
-                    scrollbar-width: thin !important;
-                }
-                #mshhlpr-journal-sidebar #mshhlpr-sidebar-body::-webkit-scrollbar {
-                    width: 5px;
-                }
-                #mshhlpr-journal-sidebar #mshhlpr-sidebar-body::-webkit-scrollbar-thumb {
-                    background-color: #cbd5e1;
-                    border-radius: 4px;
-                }
-
-                /* Уплотнение вертикальных отступов на небольших экранах */
-                @media (max-height: 860px) {
-                    #mshhlpr-journal-sidebar #mshhlpr-sidebar-header {
-                        padding: 6px 12px !important;
-                        min-height: 28px !important;
-                        height: 28px !important;
-                    }
-                    #mshhlpr-journal-sidebar #mshhlpr-sidebar-body {
-                        padding: 8px 10px !important;
-                        gap: 6px !important;
-                    }
-                    #mshhlpr-journal-sidebar #mshhlpr-mentor-widget {
-                        padding: 6px 10px !important;
-                    }
-                    #mshhlpr-journal-sidebar .msh-widget-title {
-                        margin-bottom: 2px !important;
-                    }
-                    #mshhlpr-journal-sidebar #mshhlpr-tools-widget button {
-                        padding: 4px 8px !important;
-                    }
-                    #mshhlpr-journal-sidebar #mesh-validator-ui,
-                    #mshhlpr-journal-sidebar #msh-cs-w {
-                        margin-top: 4px !important;
-                        padding-top: 6px !important;
-                    }
-                }
-
-                /* Фиксированная таблица расписания без пустых пробелов */
-                .msh-cs-table {
-                    width: 100% !important;
-                    table-layout: fixed !important;
-                    border-collapse: collapse !important;
-                    font-size: 11px !important;
-                    line-height: 1.15 !important;
-                }
-                .msh-cs-table td {
-                    vertical-align: top !important;
-                    box-sizing: border-box !important;
-                }
-                .msh-cs-col-num {
-                    width: 16px !important;
-                    padding: 2px 2px 2px 2px !important;
-                    text-align: left !important;
-                    font-weight: 800 !important;
-                    color: #475569 !important;
-                    white-space: nowrap !important;
-                }
-                .msh-cs-col-time {
-                    width: 34px !important;
-                    padding: 2px 3px 2px 0 !important;
-                    text-align: left !important;
-                    font-size: 9.5px !important;
-                    color: #64748b !important;
-                    font-family: monospace !important;
-                    white-space: nowrap !important;
-                    letter-spacing: -0.3px !important;
-                }
-                .msh-cs-col-info {
-                    width: auto !important;
-                    padding: 2px 2px 2px 0 !important;
-                    overflow: hidden !important;
-                }
-
-                /* Контейнер предмета и кабинета + бегущая строка по наведению */
-                .msh-cs-row-top {
-                    display: flex !important;
-                    align-items: center !important;
-                    justify-content: space-between !important;
-                    gap: 4px !important;
-                    width: 100% !important;
-                    min-width: 0 !important;
-                }
-                .msh-cs-sub-wrap {
-                    flex: 1 1 0% !important;
-                    min-width: 0 !important;
-                    overflow: hidden !important;
-                    white-space: nowrap !important;
-                    text-overflow: ellipsis !important;
-                    font-weight: 700 !important;
-                    color: #1e293b !important;
-                }
-                .msh-cs-sub-text {
-                    display: inline !important;
-                }
-                @keyframes mshCsMarquee {
-                    0%, 10% { transform: translateX(0); }
-                    90%, 100% { transform: translateX(var(--msh-marquee-dist, 0px)); }
-                }
-                .msh-cs-sub-wrap.msh-is-scrolling {
-                    text-overflow: clip !important;
-                }
-                .msh-cs-sub-wrap.msh-is-scrolling .msh-cs-sub-text {
-                    display: inline-block !important;
-                    animation: mshCsMarquee var(--msh-marquee-dur, 2.5s) ease-in-out infinite alternate !important;
-                }
-                .msh-cs-room {
-                    flex: 0 0 auto !important;
-                    font-size: 9px !important;
-                    font-weight: 700 !important;
-                    background: #f1f5f9 !important;
-                    border: 1px solid #cbd5e1 !important;
-                    padding: 0 3px !important;
-                    border-radius: 3px !important;
-                    white-space: nowrap !important;
-                    color: #334155 !important;
-                }
+                .GMR0YmfCRS7L64NE4EFF.mshhlpr-has-sidebar-expanded{min-height:calc(100vh - 140px)!important;padding-right:var(--msh-sb-pad,clamp(245px,20vw,340px))!important;transition:padding-right .25s cubic-bezier(.4,0,.2,1)!important}
+                .GMR0YmfCRS7L64NE4EFF.mshhlpr-has-sidebar-collapsed{padding-right:0!important}
+                #mshhlpr-journal-sidebar.mshhlpr-sidebar-expanded{width:var(--msh-sb-w,clamp(230px,19vw,320px))!important;max-height:min(calc(100% - 20px),calc(100vh - 145px))!important;display:flex!important;flex-direction:column!important;border-radius:14px!important}
+                #mshhlpr-journal-sidebar.mshhlpr-sidebar-expanded #mshhlpr-sidebar-expanded-content{height:100%!important;max-height:100%!important;min-height:0!important;display:flex!important;flex-direction:column!important;overflow:hidden!important}
+                #mshhlpr-journal-sidebar.mshhlpr-sidebar-expanded #mshhlpr-sidebar-collapsed-content{display:none!important}
+                #mshhlpr-journal-sidebar.mshhlpr-sidebar-collapsed{width:44px!important;height:44px!important;min-height:44px!important;max-height:44px!important;border-radius:50%!important;cursor:pointer!important;overflow:hidden!important;padding:0!important}
+                #mshhlpr-journal-sidebar.mshhlpr-sidebar-collapsed #mshhlpr-sidebar-expanded-content{display:none!important;pointer-events:none!important}
+                #mshhlpr-journal-sidebar.mshhlpr-sidebar-collapsed #mshhlpr-sidebar-collapsed-content{display:flex!important;align-items:center!important;justify-content:center!important;width:44px!important;height:44px!important;font-size:20px!important;background:var(--mshhlpr-primary-gradient)!important;cursor:pointer!important;user-select:none!important;pointer-events:auto!important}
+                #mshhlpr-journal-sidebar #mshhlpr-sidebar-body{flex:1 1 auto!important;min-height:0!important;max-height:none!important;overflow-y:auto!important;overflow-x:hidden!important;scrollbar-width:thin!important}
+                #mshhlpr-journal-sidebar #mshhlpr-sidebar-body::-webkit-scrollbar{width:5px}
+                #mshhlpr-journal-sidebar #mshhlpr-sidebar-body::-webkit-scrollbar-thumb{background-color:#cbd5e1;border-radius:4px}
+                @media (max-height:860px){#mshhlpr-journal-sidebar #mshhlpr-sidebar-header{padding:6px 12px!important;min-height:28px!important;height:28px!important}#mshhlpr-journal-sidebar #mshhlpr-sidebar-body{padding:8px 10px!important;gap:6px!important}#mshhlpr-journal-sidebar #mshhlpr-mentor-widget{padding:6px 10px!important}#mshhlpr-journal-sidebar .msh-widget-title{margin-bottom:2px!important}#mshhlpr-journal-sidebar #mshhlpr-tools-widget button{padding:4px 8px!important}#mshhlpr-journal-sidebar #mesh-validator-ui,#mshhlpr-journal-sidebar #mesh-changes-ui,#mshhlpr-journal-sidebar #msh-cs-w{margin-top:4px!important;padding-top:6px!important}}
+                .msh-cs-table{width:100%!important;table-layout:fixed!important;border-collapse:collapse!important;font-size:11px!important;line-height:1.15!important}
+                .msh-cs-table td{vertical-align:top!important;box-sizing:border-box!important}
+                .msh-cs-col-num{width:16px!important;padding:2px!important;text-align:left!important;font-weight:800!important;color:#475569!important;white-space:nowrap!important}
+                .msh-cs-col-time{width:34px!important;padding:2px 3px 2px 0!important;text-align:left!important;font-size:9.5px!important;color:#64748b!important;font-family:monospace!important;white-space:nowrap!important;letter-spacing:-.3px!important}
+                .msh-cs-col-info{width:auto!important;padding:2px 2px 2px 0!important;overflow:hidden!important}
+                .msh-cs-row-top{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:4px!important;width:100%!important;min-width:0!important}
+                .msh-cs-sub-wrap{flex:1 1 0%!important;min-width:0!important;overflow:hidden!important;white-space:nowrap!important;text-overflow:ellipsis!important;font-weight:700!important;color:#1e293b!important}
+                .msh-cs-sub-text{display:inline!important}
+                @keyframes mshCsMarquee{0%,10%{transform:translateX(0)}90%,100%{transform:translateX(var(--msh-marquee-dist,0px))}}
+                .msh-cs-sub-wrap.msh-is-scrolling{text-overflow:clip!important}
+                .msh-cs-sub-wrap.msh-is-scrolling .msh-cs-sub-text{display:inline-block!important;animation:mshCsMarquee var(--msh-marquee-dur,2.5s) ease-in-out infinite alternate!important}
+                .msh-cs-room{flex:0 0 auto!important;font-size:9px!important;font-weight:700!important;background:#f1f5f9!important;border:1px solid #cbd5e1!important;padding:0 3px!important;border-radius:3px!important;white-space:nowrap!important;color:#334155!important}
             `;
             document.head.appendChild(fix);
         }
@@ -549,107 +423,41 @@ window.initJournalTools = function () {
         return null;
     }
 
-    function getClassCode(s) {
-        if (!s) return '';
-        const m = String(s).match(/(\d{1,2})\s*(?:(?:-?й|-?ый|-?ой|-?ий)?\s*класс\s*)?[-_\s/]*([а-яёa-z])/i);
-        return m ? (m[1] + m[2].toLowerCase()) : String(s).trim().toLowerCase().replace(/[^0-9а-яёa-z]/gi, '');
-    }
-
-    async function loadSchoolClassesCatalog(h) {
+    async function loadSchoolTeachersCatalog(h) {
         const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
         const token = auth?.token;
         const profileId = auth?.profileId;
 
         if (schoolCatalogCache.profileId && profileId && String(profileId) !== String(schoolCatalogCache.profileId)) {
             schoolCatalogCache.schoolId = null;
+            schoolCatalogCache.myFio = "";
             schoolCatalogCache.isLoaded = false;
             schoolCatalogCache.isLoading = false;
             schoolCatalogCache.failCount = 0;
             schoolCatalogCache.disabled = false;
             schoolCatalogCache.promise = null;
-            schoolCatalogCache.classMap.clear();
-            schoolCatalogCache.classCodeMap.clear();
-            schoolCatalogCache.classNameMap.clear();
             schoolCatalogCache.teacherMap.clear();
             mentorResolved.clear();
-            mentorFailCounts.clear();
         }
         if (profileId) schoolCatalogCache.profileId = profileId;
 
-        if (schoolCatalogCache.disabled) return schoolCatalogCache;
-        if (schoolCatalogCache.isLoaded) return schoolCatalogCache;
-        if (schoolCatalogCache.isLoading && schoolCatalogCache.promise) {
-            return schoolCatalogCache.promise;
-        }
+        if (schoolCatalogCache.disabled || schoolCatalogCache.isLoaded) return schoolCatalogCache;
+        if (schoolCatalogCache.isLoading && schoolCatalogCache.promise) return schoolCatalogCache.promise;
 
         schoolCatalogCache.isLoading = true;
         schoolCatalogCache.promise = (async () => {
             try {
-                // 1. Проверяем локальные сохранённые базы в chrome.storage.local
-                try {
-                    const storages = await new Promise(r => chrome.storage.local.get(null, r));
-                    for (const [k, val] of Object.entries(storages || {})) {
-                        if (k.startsWith('mesh_all_pupils_data_') && val && typeof val === 'object') {
-                            for (const [cls, arr] of Object.entries(val)) {
-                                if (Array.isArray(arr) && arr.length) {
-                                    const m = arr.find(s => s.mentorName && !/не назначен|^—$/i.test(s.mentorName))?.mentorName;
-                                    if (m) {
-                                        const code = getClassCode(cls);
-                                        const clean = String(cls).trim().toLowerCase().replace(/[^0-9а-яёa-z]/gi, '');
-                                        if (code) schoolCatalogCache.classCodeMap.set(code, m);
-                                        if (clean) schoolCatalogCache.classNameMap.set(clean, m);
-                                        schoolCatalogCache.classNameMap.set(String(cls).trim().toLowerCase(), m);
-                                    }
-                                }
-                            }
-                        } else if (k.startsWith('mesh_students_data_') && Array.isArray(val)) {
-                            val.forEach(s => {
-                                const cls = s["Класс"] || s.cleanCls;
-                                const m = s["Кл. рук"] || s.mentorName;
-                                if (cls && m && !/не назначен|^—$/i.test(m)) {
-                                    const code = getClassCode(cls);
-                                    const clean = String(cls).trim().toLowerCase().replace(/[^0-9а-яёa-z]/gi, '');
-                                    if (code) schoolCatalogCache.classCodeMap.set(code, m);
-                                    if (clean) schoolCatalogCache.classNameMap.set(clean, m);
-                                }
-                            });
-                        }
-                    }
-                } catch (e) {}
-
                 if (!token) return schoolCatalogCache;
 
-                // 2. Получаем schoolId через /api/ej/acl/v1/sessions (в точности как в schoolExplorer.js)
-                let schoolId = schoolCatalogCache.schoolId;
-                if (!schoolId) {
-                    try {
-                        const ctrl = new AbortController(), tid = setTimeout(() => ctrl.abort(), 6000);
-                        const r = await fetch(`${getApiBase()}/api/ej/acl/v1/sessions`, {
-                            method: "POST",
-                            signal: ctrl.signal,
-                            headers: {
-                                "accept": "application/json",
-                                "content-type": "application/json",
-                                "authorization": `Bearer ${token}`,
-                                "x-mes-subsystem": "teacherweb",
-                                "x-mes-hostid": "9",
-                                "x-mes-roleid": "9"
-                            },
-                            body: JSON.stringify({ auth_token: token })
-                        });
-                        clearTimeout(tid);
-                        if (r.ok) {
-                            const d = await r.json();
-                            const t = d.profiles?.find(p => p.type === 'teacher' || p.profile_type === 'teacher') || d.profiles?.[0];
-                            schoolId = t?.school_id || t?.organization_id || d.school_id || null;
-                            schoolCatalogCache.schoolId = schoolId;
-                            if (!schoolCatalogCache.profileId && t?.id) schoolCatalogCache.profileId = t.id;
-                        } else {
-                            schoolCatalogCache.failCount++;
-                        }
-                    } catch (e) {
+                if (!schoolCatalogCache.schoolId) {
+                    const info = (typeof getMeshSessionInfo === 'function') ? await getMeshSessionInfo({ token, profileId }) : null;
+                    if (info) {
+                        schoolCatalogCache.schoolId = info.schoolId || info.organizationId || null;
+                        if (!schoolCatalogCache.profileId && info.profileId) schoolCatalogCache.profileId = info.profileId;
+                        const fio = `${info.lastName || ''} ${info.firstName || ''} ${info.middleName || ''}`.trim();
+                        if (fio) schoolCatalogCache.myFio = fio;
+                    } else {
                         schoolCatalogCache.failCount++;
-                        console.warn('[МЭШ][journalTools] Ошибка сессии при определении школы:', e);
                     }
                 }
 
@@ -659,57 +467,20 @@ window.initJournalTools = function () {
                     return schoolCatalogCache;
                 }
 
-                const sq = schoolId ? `&school_id=${schoolId}` : '';
+                const sq = schoolCatalogCache.schoolId ? `&school_id=${schoolCatalogCache.schoolId}` : '';
                 const authHeaders = h || await getHeaders();
-                const reqHeaders = {
-                    ...authHeaders,
-                    "x-mes-subsystem": "teacherweb",
-                    "accept": "application/json"
-                };
+                const reqHeaders = { ...authHeaders, "x-mes-subsystem": "teacherweb", "accept": "application/json" };
 
-                // 3. Запрос первой страницы классов и учителей
-                let cPage1 = null, tPage1 = null;
-                try {
-                    const [cPage1Res, tPage1Res] = await Promise.all([
-                        fetch(`${getApiBase()}/api/ej/core/teacher/v1/class_units?per_page=100&page=1${sq}`, { headers: reqHeaders }),
-                        fetch(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=1${sq}`, { headers: reqHeaders })
-                    ]);
-                    if (cPage1Res && cPage1Res.ok) {
-                        cPage1 = await cPage1Res.json();
-                    } else {
-                        schoolCatalogCache.failCount++;
-                    }
-                    if (tPage1Res && tPage1Res.ok) {
-                        tPage1 = await tPage1Res.json();
-                    } else {
-                        schoolCatalogCache.failCount++;
-                    }
-                } catch (e) {
-                    schoolCatalogCache.failCount++;
-                }
-
-                if (schoolCatalogCache.failCount >= 2) {
-                    schoolCatalogCache.disabled = true;
-                    schoolCatalogCache.isLoaded = true;
-                    return schoolCatalogCache;
-                }
-
-                // 4. Пагинация учителей (страницы 2..10)
                 const rawTeachers = [];
-                const pushTeachers = res => {
-                    const list = Array.isArray(res) ? res : (res?.teacher_profiles || res?.data || []);
-                    rawTeachers.push(...list);
-                    return list.length;
-                };
-                if (pushTeachers(tPage1) === 100) {
-                    for (let page = 2; page <= 10; page++) {
-                        try {
-                            const r = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=${page}${sq}`, { headers: reqHeaders });
-                            if (!r.ok) break;
-                            const res = await r.json();
-                            if (pushTeachers(res) < 100) break;
-                        } catch { break; }
-                    }
+                for (let page = 1; page <= 10; page++) {
+                    try {
+                        const r = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles?per_page=100&page=${page}${sq}`, { headers: reqHeaders });
+                        if (!r.ok) { if (page === 1) schoolCatalogCache.failCount++; break; }
+                        const res = await r.json();
+                        const list = Array.isArray(res) ? res : (res?.teacher_profiles || res?.data || []);
+                        rawTeachers.push(...list);
+                        if (list.length < 100) break;
+                    } catch { if (page === 1) schoolCatalogCache.failCount++; break; }
                 }
 
                 rawTeachers.forEach(t => {
@@ -721,55 +492,9 @@ window.initJournalTools = function () {
                     }
                 });
 
-                // 5. Пагинация классов (страницы 2..15)
-                const rawClasses = [];
-                const seenClassIds = new Set();
-                const pushClasses = res => {
-                    const list = Array.isArray(res) ? res : (res?.class_units || res?.data || []);
-                    list.forEach(c => {
-                        if (c && c.id && !seenClassIds.has(c.id)) {
-                            seenClassIds.add(c.id);
-                            rawClasses.push(c);
-                        }
-                    });
-                    return list.length;
-                };
-                if (pushClasses(cPage1) === 100) {
-                    for (let page = 2; page <= 15; page++) {
-                        try {
-                            const r = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/class_units?per_page=100&page=${page}${sq}`, { headers: reqHeaders });
-                            if (!r.ok) break;
-                            const res = await r.json();
-                            if (pushClasses(res) < 100) break;
-                        } catch { break; }
-                    }
-                }
-
-                // 6. Сопоставление классов и классных руководителей
-                rawClasses.forEach(c => {
-                    const mentorId = c.mentor_ids?.[0] || c.mentor_id;
-                    const mentorName = schoolCatalogCache.teacherMap.get(String(mentorId)) ||
-                                       schoolCatalogCache.teacherMap.get(Number(mentorId)) ||
-                                       'Не назначен';
-
-                    if (c.id) {
-                        schoolCatalogCache.classMap.set(String(c.id), mentorName);
-                        schoolCatalogCache.classMap.set(Number(c.id), mentorName);
-                    }
-                    const rawName = (c.name || c.unit_name || '').trim();
-                    if (rawName) {
-                        schoolCatalogCache.classNameMap.set(rawName.toLowerCase(), mentorName);
-                        const code = getClassCode(rawName);
-                        if (code) schoolCatalogCache.classCodeMap.set(code, mentorName);
-                        const clean = rawName.toLowerCase().replace(/[^0-9а-яёa-z]/gi, '');
-                        if (clean) schoolCatalogCache.classNameMap.set(clean, mentorName);
-                    }
-                });
-
                 schoolCatalogCache.isLoaded = true;
             } catch (err) {
                 schoolCatalogCache.failCount++;
-                console.warn('[МЭШ][journalTools] Ошибка формирования каталога классов:', err);
             } finally {
                 schoolCatalogCache.isLoading = false;
                 if (schoolCatalogCache.failCount >= 2) {
@@ -781,68 +506,6 @@ window.initJournalTools = function () {
         })();
 
         return schoolCatalogCache.promise;
-    }
-
-    async function getMentorByClass(classUnitId, className, h) {
-        const findInCache = () => {
-            if (classUnitId) {
-                const m = schoolCatalogCache.classMap.get(String(classUnitId)) || schoolCatalogCache.classMap.get(Number(classUnitId));
-                if (m && m !== 'Не назначен') return m;
-            }
-            const code = className ? getClassCode(className) : '';
-            if (code && schoolCatalogCache.classCodeMap.has(code)) {
-                const m = schoolCatalogCache.classCodeMap.get(code);
-                if (m && m !== 'Не назначен') return m;
-            }
-            const clean = className ? String(className).trim().toLowerCase().replace(/[^0-9а-яёa-z]/gi, '') : '';
-            if (clean && schoolCatalogCache.classNameMap.has(clean)) {
-                const m = schoolCatalogCache.classNameMap.get(clean);
-                if (m && m !== 'Не назначен') return m;
-            }
-            if (className) {
-                const m = schoolCatalogCache.classNameMap.get(String(className).trim().toLowerCase());
-                if (m && m !== 'Не назначен') return m;
-            }
-            return null;
-        };
-
-        let found = findInCache();
-        if (found) return found;
-
-        if (schoolCatalogCache.disabled) return 'Не назначен';
-
-        await loadSchoolClassesCatalog(h);
-        return findInCache() || 'Не назначен';
-    }
-
-    async function fallbackOldGetMentor(groupData, h) {
-        if (!groupData) return "Не назначен";
-        const studentIds = groupData.student_ids || [];
-        for (let i = 0; i < Math.min(studentIds.length, 3); i++) {
-            const sid = studentIds[i];
-            if (!sid) continue;
-            try {
-                const authHeaders = h || await getHeaders();
-                const profRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${sid}?with_user_info=true`, { 
-                    headers: { ...authHeaders, "x-mes-subsystem": "teacherweb" } 
-                });
-                if (profRes.ok) {
-                    const prof = await profRes.json();
-                    const found = findMentorInList(prof.mentors) ||
-                                 findMentorInList(prof.class_unit?.mentors) ||
-                                 findMentorInList(prof.class_unit?.curators) ||
-                                 findMentorInList(prof.curators) ||
-                                 findMentorInList(prof.mentor) ||
-                                 findMentorInList(prof.class_unit?.mentor) ||
-                                 extractMentorName(prof.class_unit?.mentor_name) ||
-                                 prof.mentors?.[0]?.name;
-                    if (found && found !== "Не назначен" && found !== "—") {
-                        return found;
-                    }
-                }
-            } catch (e) {}
-        }
-        return "Не назначен";
     }
 
     async function getMentor(container, groupId, autoFit) {
@@ -871,53 +534,19 @@ window.initJournalTools = function () {
         }
 
         mentorLoading.add(groupId);
-        let groupData = null;
-        let className = "?";
-        let unitId = null;
-        let mentorName = null;
-        let h = null;
+        let className = "?", unitId = null, mentorName = null;
 
         try {
-            h = await getHeaders();
-            groupData = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
-            
-            unitId = groupData.class_unit_id || groupData.class_unit?.id;
-            className = groupData.class_unit_name || groupData.name || "?";
+            await ensureClassLoaded(groupId);
+            unitId = classCache.classUnitId;
+            className = classCache.className || "?";
+            mentorName = (classCache.mentorName && !/не назначен|^—$/i.test(classCache.mentorName))
+                ? classCache.mentorName
+                : "Не назначен";
 
-            // Новый способ через каталог школы: делаем до 2-х запросов/попыток при сбое или отсутствии
-            let currentFails = mentorFailCounts.get(groupId) || 0;
-            let attempts = 0;
+            console.log('[МЭШ][journalTools][getMentor][API] Классный руководитель получен напрямую из student_profiles (with_mentors=true):', mentorName);
 
-            if (currentFails < 2 && !schoolCatalogCache.disabled) {
-                while (attempts < 2) {
-                    attempts++;
-                    try {
-                        mentorName = await getMentorByClass(unitId, className, h);
-                        if (mentorName && mentorName !== "Не назначен" && mentorName !== "—") {
-                            break;
-                        }
-                    } catch (err) {
-                        console.warn(`[МЭШ][journalTools] Ошибка запроса каталога (попытка ${attempts}):`, err);
-                    }
-                    if (!mentorName || mentorName === "Не назначен" || mentorName === "—") {
-                        currentFails++;
-                        mentorFailCounts.set(groupId, currentFails);
-                        if (attempts < 2 && currentFails < 2) {
-                            await sleep(250);
-                        }
-                    }
-                }
-            }
-
-            // После 2-х неудачных запросов нового метода — fallback на старый вариант!
-            if (!mentorName || mentorName === "Не назначен" || mentorName === "—") {
-                console.log('[МЭШ][journalTools] Классрук не найден через каталог (после 2 запросов/сбоя), переключение на старый вариант.');
-                mentorName = await fallbackOldGetMentor(groupData, h);
-            }
-
-            if (!mentorName || mentorName === "—") mentorName = "Не назначен";
-
-            if (mentorName && mentorName !== "Не назначен") {
+            if (mentorName !== "Не назначен") {
                 classCache.mentorName = mentorName;
             }
             if (unitId) classCache.classUnitId = unitId;
@@ -931,12 +560,8 @@ window.initJournalTools = function () {
                 requestAnimationFrame(() => autoFit(document.getElementById('mshhlpr-mentor-name')));
             }
         } catch (e) {
-            console.warn('[МЭШ][journalTools] Сбой при получении данных классрука:', e);
-            // При общем сбое также пытаемся выполнить старый fallback
-            try {
-                mentorName = await fallbackOldGetMentor(groupData, h);
-            } catch (errOld) {}
-            if (!mentorName) mentorName = "Не назначен";
+            console.log('[МЭШ][journalTools][getMentor][API] Сбой при получении данных классрука:', e?.message || e);
+            mentorName = "Не назначен";
             mentorResolved.set(groupId, mentorName);
             lastGroupId = groupId;
 
@@ -1191,6 +816,34 @@ window.initJournalTools = function () {
         }
     }
 
+    function analyzeStudentRow(r, isFinals) {
+        if (isFinals) {
+            let s = 0, c = 0, yrC = null, yrV = null, exV = null, fnC = null, fnV = null, missingPeriod = false;
+            const periodMarks = [];
+            r.querySelectorAll('div[data-test-id*="markCell"], div[data-test-component*="markCell"]').forEach(cl => {
+                const id = getTestId(cl), v = parseInt((cl.querySelector('.R4p7ZXgwQ59R96TEeVm3') || cl.querySelector('span'))?.textContent.trim());
+                if (id.includes('_yearResult')) { yrC = cl.closest('td'); if (!isNaN(v)) yrV = v; }
+                else if (id.includes('_yearExam')) { if (!isNaN(v)) exV = v; }
+                else if (id.includes('_yearAttestation')) { fnC = cl.closest('td'); if (!isNaN(v)) fnV = v; }
+                else if (id.includes('_finalResult')) { if (!isNaN(v)) { s += v; c++; periodMarks.push(v); } else missingPeriod = true; }
+            });
+            const avg = c > 0 ? s / c : NaN;
+            return {
+                yrC, yrV, exV, fnC, fnV, periodMarks, missingPeriod, avg,
+                expectedYr: c > 0 ? calcRoundMark(avg) : null,
+                expectedFn: yrV !== null ? (exV !== null ? Math.round((yrV + exV) / 2) : yrV) : null
+            };
+        }
+        const ms = getWeightedMarks(r), marksCount = ms.length, weightSum = ms.reduce((acc, m) => acc + m.weight, 0);
+        const aS = Array.from(r.querySelectorAll('span')).find(s => /^\s*[2-5],\d{2}\s*$/.test(s.textContent));
+        let avg = aS ? parseFloat(aS.textContent.replace(',', '.')) : NaN;
+        if (isNaN(avg) && weightSum > 0) avg = Number((ms.reduce((acc, el) => acc + el.val * el.weight, 0) / weightSum).toFixed(2));
+        const fc = r.querySelector('div[data-test-id*="final"], div[data-test-component*="final"]')?.closest('td') || null;
+        const vStr = fc?.querySelector('.R4p7ZXgwQ59R96TEeVm3')?.textContent.trim() || '';
+        const cur = vStr && !isNaN(parseInt(vStr)) ? parseInt(vStr) : null;
+        return { ms, marksCount, weightSum, avg, expected: !isNaN(avg) ? calcRoundMark(avg) : null, fc, vStr, cur };
+    }
+
     // --- 4.1. ВАЛИДАТОР ОЦЕНОК (ПРОСЧЕТ И ИНТЕРФЕЙС) ---
     async function marksValidator(container, groupId) {
         const weeklyLessons = detectWeeklyLessons(), recommendedMin = weeklyLessons === 1 ? 3 : 5;
@@ -1285,6 +938,9 @@ window.initJournalTools = function () {
         if (cMode !== valState.mode) { clearValidation(); valState.sig = ""; valState.mode = cMode; }
         if (!valCfg.isActive || cMode === 'JournalControlPanelView-journalOneLesson') return;
         syncJournalLayers();
+        const hdr = await getHeaders().catch(() => null);
+        if (hdr?.aid) await ensureRoundingLoaded(hdr.aid);
+        const roundingLegend = getRoundingLegend();
         
         let sParts = [];
         rows.forEach(r => {
@@ -1304,63 +960,37 @@ window.initJournalTools = function () {
         if (sig === valState.sig) return; valState.sig = sig; 
         
         rows.forEach(r => {
-            const n = r.querySelector('td span[title]')?.textContent.trim(); if(!n) return;
-            
+            const n = r.querySelector('td span[title]')?.textContent.trim(); if (!n) return;
+            const d = analyzeStudentRow(r, isFinals);
             if (isFinals) {
-                let s=0, c=0, yrC=null, yrV=null, exC=null, exV=null, fnC=null, fnV=null, periodMarksLog = [];
-                r.querySelectorAll('div[data-test-id*="markCell"], div[data-test-component*="markCell"]').forEach(cell => {
-                    const id = getTestId(cell), v = parseInt((cell.querySelector('.R4p7ZXgwQ59R96TEeVm3') || cell.querySelector('span'))?.textContent.trim());
-                    if(id.includes('_yearResult')) { yrC = cell.closest('td'); if(!isNaN(v)) yrV=v; }
-                    else if(id.includes('_yearExam')) { exC = cell.closest('td'); if(!isNaN(v)) exV=v; }
-                    else if(id.includes('_yearAttestation')) { fnC = cell.closest('td'); if(!isNaN(v)) fnV=v; }
-                    else if(id.includes('_finalResult') && !isNaN(v)) { s+=v; c++; periodMarksLog.push(v); }
-                });
-
-                if(yrC) {
-                    yrC.classList.remove('mshhlpr-final-correct','mshhlpr-final-wrong','mshhlpr-final-missing');
-                    if(c>0) {
-                        const a=s/c, e = a<=2.5?2:a<=3.5?3:a<=4.5?4:5;
-                        yrC.title = `Расчет годовой оценки:\n• Оценки за периоды: [${periodMarksLog.join(', ')}]\n• Средний балл периодов: ${a.toFixed(2)}\n• Округление:\n  - до 2.50 => 2\n  - от 2.51 до 3.50 => 3\n  - от 3.51 до 4.50 => 4\n  - более 4.50 => 5\n• Ожидается: ${e}\n• Фактически стоит: ${yrV !== null ? yrV : 'не выставлено'}`;
-                        yrC.classList.add(yrV===null ? 'mshhlpr-final-missing' : yrV===e ? 'mshhlpr-final-correct' : 'mshhlpr-final-wrong');
+                if (d.yrC) {
+                    d.yrC.classList.remove('mshhlpr-final-correct', 'mshhlpr-final-wrong', 'mshhlpr-final-missing');
+                    if (d.periodMarks.length) {
+                        d.yrC.title = `Расчет годовой оценки:\n• Оценки за периоды: [${d.periodMarks.join(', ')}]\n• Средний балл периодов: ${d.avg.toFixed(2)}\n• Округление:\n${roundingLegend}\n• Ожидается: ${d.expectedYr}\n• Фактически стоит: ${d.yrV !== null ? d.yrV : 'не выставлено'}`;
+                        d.yrC.classList.add(d.yrV === null ? 'mshhlpr-final-missing' : d.yrV === d.expectedYr ? 'mshhlpr-final-correct' : 'mshhlpr-final-wrong');
                     }
                 }
-                if(fnC && yrV!==null) {
-                    fnC.classList.remove('mshhlpr-final-correct','mshhlpr-final-wrong','mshhlpr-final-missing');
-                    const e = exV!==null ? Math.round((yrV+exV)/2) : yrV;
-                    let tt = `Расчет итоговой оценки:\n• Годовая оценка (Г): ${yrV}\n`;
-                    if (exV !== null) tt += `• Оценка за экзамен (Э): ${exV}\n• Среднее (Г + Э) / 2: ${((yrV+exV)/2).toFixed(2)}\n• Округление по математическим правилам => ${e}`;
-                    else tt += `• Экзамен отсутствует => Итоговая равна Годовой\n• Ожидается: ${e}`;
-                    fnC.title = tt + `\n• Фактически стоит: ${fnV !== null ? fnV : 'не выставлено'}`;
-                    fnC.classList.add(fnV===null ? 'mshhlpr-final-missing' : fnV===e ? 'mshhlpr-final-correct' : 'mshhlpr-final-wrong');
+                if (d.fnC && d.yrV !== null) {
+                    d.fnC.classList.remove('mshhlpr-final-correct', 'mshhlpr-final-wrong', 'mshhlpr-final-missing');
+                    let tt = `Расчет итоговой оценки:\n• Годовая оценка (Г): ${d.yrV}\n`;
+                    tt += d.exV !== null
+                        ? `• Оценка за экзамен (Э): ${d.exV}\n• Среднее (Г + Э) / 2: ${((d.yrV + d.exV) / 2).toFixed(2)}\n• Округление по математическим правилам => ${d.expectedFn}`
+                        : `• Экзамен отсутствует => Итоговая равна Годовой\n• Ожидается: ${d.expectedFn}`;
+                    d.fnC.title = tt + `\n• Фактически стоит: ${d.fnV !== null ? d.fnV : 'не выставлено'}`;
+                    d.fnC.classList.add(d.fnV === null ? 'mshhlpr-final-missing' : d.fnV === d.expectedFn ? 'mshhlpr-final-correct' : 'mshhlpr-final-wrong');
                 }
             } else {
-                const ms = getWeightedMarks(r);
-                const marksCount = ms.length;
-                const weightSum = ms.reduce((acc, m) => acc + m.weight, 0); 
-                const w = r.querySelector('td span[title]')?.closest('div'); 
-                
-                if(w) { 
-                    const isError = valCfg.minMarks > 0 && marksCount < valCfg.minMarks;
-                    w.classList.toggle('mshhlpr-bg-error', isError); 
-                    w.title = isError ? `Оценок: ${marksCount}. Нужно: ${valCfg.minMarks}` : ''; 
+                const w = r.querySelector('td span[title]')?.closest('div');
+                if (w) {
+                    const isError = valCfg.minMarks > 0 && d.marksCount < valCfg.minMarks;
+                    w.classList.toggle('mshhlpr-bg-error', isError);
+                    w.title = isError ? `Оценок: ${d.marksCount}. Нужно: ${valCfg.minMarks}` : '';
                 }
-                
-                const aS = Array.from(r.querySelectorAll('span')).find(s => /^\s*[2-5],\d{2}\s*$/.test(s.textContent));
-                let aV = aS ? parseFloat(aS.textContent.replace(',', '.')) : NaN;
-                if (isNaN(aV) && weightSum > 0) aV = Number((ms.reduce((acc, el) => acc + (el.val * el.weight), 0) / weightSum).toFixed(2));
-                
-                const msFormatted = ms.map(m => `${m.val}${getSuperscript(m.weight)}`);
-                const fc = r.querySelector('div[data-test-id*="final"], div[data-test-component*="final"]')?.closest('td');
-                
-                if(fc) {
-                    fc.classList.remove('mshhlpr-final-correct','mshhlpr-final-wrong','mshhlpr-final-missing');
-                    const vStr = fc.querySelector('.R4p7ZXgwQ59R96TEeVm3')?.textContent.trim() || '';
-                    const v = parseInt(vStr);
-                    const e = aV<=2.5?2:aV<=3.5?3:aV<=4.5?4:5; 
-                    
-                    fc.title = `Расчет триместровой оценки:\n• Физически оценок: ${marksCount} (Сумма весов: ${weightSum})\n• Список оценок:\n  ${chunkArray(msFormatted, 10)}\n• Средний балл ученика: ${aV.toFixed(2)}\n• Округление:\n  - до 2,50 => 2\n  - от 2,51 до 3,50 => 3\n  - от 3,51 до 4,50 => 4\n  - более 4,50 => 5\n• Ожидается: ${e}\n• Фактически выставлено: ${vStr || 'не выставлено'}`;
-                    
-                    fc.classList.add(!vStr ? 'mshhlpr-final-missing' : v===e ? 'mshhlpr-final-correct' : 'mshhlpr-final-wrong');
+                if (d.fc) {
+                    d.fc.classList.remove('mshhlpr-final-correct', 'mshhlpr-final-wrong', 'mshhlpr-final-missing');
+                    const msFormatted = d.ms.map(m => `${m.val}${getSuperscript(m.weight)}`);
+                    d.fc.title = `Расчет триместровой оценки:\n• Физически оценок: ${d.marksCount} (Сумма весов: ${d.weightSum})\n• Список оценок:\n  ${chunkArray(msFormatted, 10)}\n• Средний балл ученика: ${d.avg.toFixed(2)}\n• Округление:\n${roundingLegend}\n• Ожидается: ${d.expected}\n• Фактически выставлено: ${d.vStr || 'не выставлено'}`;
+                    d.fc.classList.add(!d.vStr ? 'mshhlpr-final-missing' : d.cur === d.expected ? 'mshhlpr-final-correct' : 'mshhlpr-final-wrong');
                 }
             }
         });
@@ -1377,7 +1007,12 @@ window.initJournalTools = function () {
     }
     
     // --- 4.2 АВТОВЫСТАВЛЕНИЕ ОЦЕНОК ---
+    const ENABLE_AUTOFILL_MARKS_BTN = false;
     function injectAutoFillBtn(isFinals) {
+        if (!ENABLE_AUTOFILL_MARKS_BTN) {
+            document.getElementById('mesh-autofill-panel')?.remove();
+            return;
+        }
         const panelBody = document.querySelector('#mesh-validator-ui #msh-val-body');
         if(!panelBody) return;
         
@@ -1428,6 +1063,8 @@ window.initJournalTools = function () {
 
     async function executeAutoFill(isFinals) {
         valState.running = true; valState.abort = false;
+        const hdrAf = await getHeaders().catch(() => null);
+        if (hdrAf?.aid) await ensureRoundingLoaded(hdrAf.aid);
         const b = document.getElementById('msh-af-btn');
         if(b) { b.className = 'mshhlpr-btn-danger'; b.style.cssText = 'width:100%;justify-content:center;padding:6px;border:none;border-radius:6px;font-weight:700;cursor:pointer;font-size:12px'; b.textContent = '⏹️ Остановить'; b.onclick = () => { valState.abort = true; b.textContent = '⏳ Остановка...'; b.disabled = true; }; }
         
@@ -1435,34 +1072,9 @@ window.initJournalTools = function () {
         for(const r of document.querySelectorAll('.f0eMcueVzidF1N9SAffu')) {
             if(valState.abort) break;
             const nEl = r.querySelector('td span[title]'); if(!nEl) continue;
-            let exp = null, cur = null, tCell = null, skip = false;
-            
-            if(isFinals) {
-                let s=0, c=0, mis=false;
-                r.querySelectorAll('div[data-test-id*="markCell"], div[data-test-component*="markCell"]').forEach(cl => {
-                    const id = getTestId(cl), v = parseInt((cl.querySelector('.R4p7ZXgwQ59R96TEeVm3') || cl.querySelector('span'))?.textContent.trim());
-                    if(id.includes('_yearResult')) { tCell = cl.closest('td'); if(!isNaN(v)) cur=v; }
-                    else if(id.includes('_finalResult')) { if(!isNaN(v)) {s+=v;c++;} else mis=true; }
-                });
-                if(mis) skip = true; else if(c>0) { const a=s/c; exp = a<=2.5?2:a<=3.5?3:a<=4.5?4:5; }
-            } else {
-                if(valCfg.minMarks > 0 && nEl.closest('div')?.classList.contains('mshhlpr-bg-error')) skip = true;
-                
-                let aV = parseFloat(Array.from(r.querySelectorAll('span')).find(sp => /^\s*[2-5],\d{2}\s*$/.test(sp.textContent))?.textContent.replace(',','.'));
-                const ms = getWeightedMarks(r);
-                const weightSum = ms.reduce((acc, m) => acc + m.weight, 0);
-
-                if (isNaN(aV) && weightSum > 0) aV = ms.reduce((acc, el) => acc + (el.val * el.weight), 0) / weightSum;
-                if(!isNaN(aV)) exp = aV<=2.5?2:aV<=3.5?3:aV<=4.5?4:5;
-                
-                const finalDiv = r.querySelector('div[data-test-id*="final"], div[data-test-component*="final"]');
-                if (finalDiv) {
-                    tCell = finalDiv.closest('td');
-                    const valStr = finalDiv.querySelector('.R4p7ZXgwQ59R96TEeVm3')?.textContent.trim();
-                    if(valStr && !isNaN(parseInt(valStr))) cur = parseInt(valStr);
-                }
-            }
-            
+            const d = analyzeStudentRow(r, isFinals);
+            const skip = isFinals ? d.missingPeriod : (valCfg.minMarks > 0 && nEl.closest('div')?.classList.contains('mshhlpr-bg-error'));
+            const exp = isFinals ? d.expectedYr : d.expected, cur = isFinals ? d.yrV : d.cur, tCell = isFinals ? d.yrC : d.fc;
             if(skip || !exp || !tCell || cur === exp) { skC++; continue; }
             
             await sleep(50); if(valState.abort) break;
@@ -1503,6 +1115,421 @@ window.initJournalTools = function () {
         await sleep(200);
     }
 
+    // --- 4.2.5. ПОДСВЕТКА ИЗМЕНЁННЫХ ОЦЕНОК ---
+    const normFio = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+    const toDateIso = item => typeof normMeshIsoDate === 'function' ? normMeshIsoDate(item?.date || item?.iso_date_time || item) : '';
+
+    function parseRuTs(str) {
+        const m = String(str || '').trim().match(/^(\d{2})\.(\d{2})\.(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?/);
+        return m ? new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)).getTime() : 0;
+    }
+
+    function parseMarkLogDetail(info, fallbackVal = '') {
+        const str = String(info || '');
+        const mvDel = str.match(/(удалена|восстановлена)\s+оценка(?:\s+([^\s(]+))?/i);
+        if (mvDel) {
+            const val = mvDel[2] || fallbackVal;
+            return mvDel[1].toLowerCase() === 'удалена'
+                ? (val ? `оценка ${val} → удалена` : 'оценка → удалена')
+                : (val ? `оценка ${val} (восстановлена)` : 'оценка восстановлена');
+        }
+        const mOldNew = str.match(/Старые\s+значения:\s*(.+?)\.\s*Новые\s+значения:\s*(.+?)(?:\.\s*(?:"|$)|"|$)/i);
+        if (mOldNew) {
+            const p = s => ({
+                val: s.match(/^\s*([^\s(]+)/)?.[1] || '',
+                cf: s.match(/форма\s+контроля\s+(.+?)\s+с\s+весом\s+(\d+)/i)?.[1]?.trim() || '',
+                w: s.match(/с\s+весом\s+(\d+)/i)?.[1] || ''
+            });
+            const o = p(mOldNew[1]), n = p(mOldNew[2]);
+            const cfDiff = o.cf && n.cf && o.cf !== n.cf, wDiff = o.w && n.w && o.w !== n.w;
+            if (o.val && n.val && o.val !== n.val) {
+                const ext = [cfDiff && `${o.cf} → ${n.cf}`, wDiff && `вес ${o.w} → ${n.w}`].filter(Boolean);
+                return `оценка ${o.val} → ${n.val}${ext.length ? ` (${ext.join(', ')})` : ''}`;
+            }
+            const v = n.val || o.val || fallbackVal;
+            if (cfDiff && wDiff) return `оценка ${v}: ${o.cf} (вес ${o.w}) → ${n.cf} (вес ${n.w})`;
+            if (cfDiff) return `оценка ${v}: ${o.cf} → ${n.cf}`;
+            if (wDiff) return `оценка ${v}: вес ${o.w} → ${n.w}`;
+            return v ? `оценка ${v} (изменена)` : 'оценка изменена';
+        }
+        return fallbackVal ? `оценка ${fallbackVal} (изменена)` : 'оценка изменена';
+    }
+
+    function formatChangeTooltip(entries) {
+        if (!entries?.length) return '';
+        const sorted = [...entries].sort((a, b) => (parseRuTs(a?.dateTime) || 9e15) - (parseRuTs(b?.dateTime) || 9e15));
+        const seen = new Set(), lines = [];
+        for (const e of sorted) {
+            const dt = String(e?.dateTime || '').trim(), detail = String(e?.detail || '').trim();
+            const who = e?.isMe ? (dt ? `изменено вами ${dt}` : 'изменено вами')
+                : (e?.hasAccess && e?.actorName) ? (dt ? `изменено: ${e.actorName} ${dt}` : `изменено: ${e.actorName}`)
+                : 'изменено извне, возможно завучем';
+            const line = detail ? `${detail} — ${who}` : who;
+            if (!seen.has(line)) { seen.add(line); lines.push(line); }
+        }
+        return lines.length > 1 ? lines.map(l => `• ${l}`).join('\n') : (lines[0] || '');
+    }
+
+    async function resolveTeacherFioById(id, h, signal) {
+        const numId = Number(id);
+        if (!id || isNaN(numId)) return '';
+        if (schoolCatalogCache.teacherMap.has(numId)) return schoolCatalogCache.teacherMap.get(numId);
+        try {
+            const r = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/teacher_profiles/${numId}`, { headers: { ...h, 'x-mes-subsystem': 'teacherweb', 'accept': 'application/json' }, signal });
+            if (r.ok) {
+                const t = await r.json();
+                const fio = (t.name || `${t.user?.last_name || ''} ${t.user?.first_name || ''} ${t.user?.middle_name || ''}`).trim();
+                if (fio) { schoolCatalogCache.teacherMap.set(numId, fio); return fio; }
+            }
+        } catch (e) {}
+        return '';
+    }
+
+    function pushChangeEntry(map, key, entry) {
+        if (!key) return;
+        const list = map.get(key) || (map.set(key, []), map.get(key));
+        if (entry.markId && entry.fromLog) {
+            const apiIdx = list.findIndex(x => x.markId === entry.markId && x.fromApi);
+            if (apiIdx !== -1) list.splice(apiIdx, 1);
+        }
+        const dup = list.some(x => x.markId === entry.markId && x.dateTime === entry.dateTime && x.detail === entry.detail && x.isMe === entry.isMe && x.actorName === entry.actorName);
+        if (!dup) list.push(entry);
+    }
+
+    function bindChangesTooltip() {
+        if (window.__meshChangesTooltipBind) return;
+        window.__meshChangesTooltipBind = true;
+        const tip = document.getElementById('mshhlpr-changes-tooltip') || Object.assign(document.createElement('div'), { id: 'mshhlpr-changes-tooltip' });
+        if (!tip.parentElement) document.body.appendChild(tip);
+        let activeEl = null;
+        const pos = ev => {
+            const pad = 14, { width: w = 220, height: h = 36 } = tip.getBoundingClientRect();
+            tip.style.left = `${ev.clientX + pad + w > window.innerWidth - 8 ? Math.max(8, ev.clientX - w - pad) : ev.clientX + pad}px`;
+            tip.style.top = `${ev.clientY + pad + h > window.innerHeight - 8 ? Math.max(8, ev.clientY - h - pad) : ev.clientY + pad}px`;
+        };
+        document.addEventListener('mouseover', e => {
+            const el = e.target.closest?.('[data-msh-change-tip]');
+            if (!el || !changesCfg.isActive || !el.dataset.mshChangeTip) return;
+            activeEl = el; tip.textContent = el.dataset.mshChangeTip; tip.style.display = 'block'; pos(e);
+        });
+        document.addEventListener('mousemove', e => { if (activeEl && tip.style.display === 'block') pos(e); });
+        document.addEventListener('mouseout', e => { if (activeEl && (!e.relatedTarget || !activeEl.contains(e.relatedTarget))) { activeEl = null; tip.style.display = 'none'; } });
+    }
+
+    function clearChangedCellsHighlight() {
+        document.querySelectorAll('td.mshhlpr-cell-changed').forEach(td => {
+            td.classList.remove('mshhlpr-cell-changed', 'mshhlpr-cell-changed-foreign');
+            delete td.dataset.mshChangeTip;
+        });
+        const stEl = document.getElementById('msh-chg-status');
+        if (stEl) {
+            delete stEl.dataset.mshChangeTip;
+            stEl.style.cursor = '';
+            stEl.style.borderBottom = '';
+        }
+        const tip = document.getElementById('mshhlpr-changes-tooltip');
+        if (tip) tip.style.display = 'none';
+    }
+
+    function updateChangesStatusUi(text, tip = '') {
+        changesState.statusText = text || '';
+        const stEl = document.getElementById('msh-chg-status');
+        if (!stEl) return;
+        if (stEl.textContent !== changesState.statusText) stEl.textContent = changesState.statusText;
+        if (tip) {
+            if (stEl.dataset.mshChangeTip !== tip) stEl.dataset.mshChangeTip = tip;
+            if (stEl.style.cursor !== 'help') stEl.style.cursor = 'help';
+            if (stEl.style.borderBottom !== '1px dashed #94a3b8') stEl.style.borderBottom = '1px dashed #94a3b8';
+        } else {
+            if ('mshChangeTip' in stEl.dataset) delete stEl.dataset.mshChangeTip;
+            if (stEl.style.cursor) stEl.style.cursor = '';
+            if (stEl.style.borderBottom) stEl.style.borderBottom = '';
+        }
+    }
+
+    function buildForeignSummaryTip(foreignByDate) {
+        if (!foreignByDate.size) return '';
+        return [...foreignByDate.entries()]
+            .sort((a, b) => (parseRuTs(a[0]) || 9e15) - (parseRuTs(b[0]) || 9e15))
+            .map(([dateStr, stMap]) => {
+                const items = [...stMap.values()];
+                const counts = new Map();
+                items.forEach(({ last }) => counts.set(last, (counts.get(last) || 0) + 1));
+                const names = items
+                    .map(({ last, first }) => (counts.get(last) > 1 && first) ? `${last} ${first}` : last)
+                    .sort((a, b) => a.localeCompare(b, 'ru'));
+                return `${dateStr}: ${names.join(', ')}`;
+            })
+            .join('\n');
+    }
+
+    function applyChangedCellsHighlights() {
+        if (!changesCfg.isActive) { clearChangedCellsHighlight(); return 0; }
+        const activeBtn = Array.from(document.querySelectorAll('button[data-test-id^="JournalControlPanelView-journal"], button[data-test-component^="JournalControlPanelView-journal"]')).find(b => b.classList.contains('C0qHlb4C7fAcYrnlODD0'));
+        const cMode = activeBtn ? getTestId(activeBtn) : 'JournalControlPanelView-journal';
+        if (cMode === 'JournalControlPanelView-journalResults' || cMode === 'JournalControlPanelView-journalOneLesson') { clearChangedCellsHighlight(); return 0; }
+
+        bindChangesTooltip();
+        const cells = document.querySelectorAll('div[data-test-id^="markCell-"], div[data-test-component^="markCell-"]');
+        const presentFullKeys = new Set();
+        cells.forEach(c => { const t = getTestId(c); if (/^markCell-\d+_\d+_\d+$/.test(t)) presentFullKeys.add(t); });
+
+        const tdInfoMap = new Map();
+        cells.forEach(c => {
+            const m = getTestId(c).match(/^markCell-(\d+)_(\d+)(?:_(\d+))?$/);
+            const td = m && c.closest('td');
+            if (!td) return;
+            const [, stId, lessonId, cfId] = m;
+            const fullKey = `markCell-${stId}_${lessonId}_${cfId || '0'}`;
+            const orphan = [];
+            if (!cfId || cfId === '0') {
+                const prefix = `markCell-${stId}_${lessonId}_`;
+                changesState.cellMap.forEach((arr, k) => { if (k.startsWith(prefix) && k !== fullKey && !presentFullKeys.has(k)) orphan.push(...arr); });
+            }
+            const combined = [...(changesState.cellMap.get(fullKey) || []), ...orphan, ...(changesState.lessonCellMap.get(`${stId}_${lessonId}`) || [])];
+            if (combined.length) {
+                const prev = tdInfoMap.get(td);
+                tdInfoMap.set(td, { entries: (prev?.entries || []).concat(combined), stId, lessonId });
+            } else if (!tdInfoMap.has(td)) tdInfoMap.set(td, null);
+        });
+
+        let matchedCells = 0, foreignCount = 0;
+        const foreignByDate = new Map();
+        tdInfoMap.forEach((info, td) => {
+            if (info?.entries?.length) {
+                matchedCells++;
+                const hasForeign = info.entries.some(e => !e.isMe);
+                td.classList.add('mshhlpr-cell-changed');
+                td.classList.toggle('mshhlpr-cell-changed-foreign', hasForeign);
+                const tip = formatChangeTooltip(info.entries);
+                if (td.dataset.mshChangeTip !== tip) td.dataset.mshChangeTip = tip;
+                if (hasForeign) {
+                    foreignCount++;
+                    const dStr = changesState.lessonDates.get(Number(info.lessonId)) || 'Без даты';
+                    const nameSpan = td.closest('tr')?.querySelector('td span[title]');
+                    const rawName = (nameSpan?.childNodes[0]?.nodeValue || nameSpan?.textContent || classCache.profiles.find(p => String(p.id) === String(info.stId))?.shortName || '').trim();
+                    const parts = rawName.split(/\s+/).filter(Boolean);
+                    const last = parts[0] || `ID ${info.stId}`;
+                    const first = parts[1] ? `${parts[1][0]}.` : '';
+                    const stMap = foreignByDate.get(dStr) || (foreignByDate.set(dStr, new Map()), foreignByDate.get(dStr));
+                    if (!stMap.has(info.stId)) stMap.set(info.stId, { last, first });
+                }
+            } else {
+                td.classList.remove('mshhlpr-cell-changed', 'mshhlpr-cell-changed-foreign');
+                if ('mshChangeTip' in td.dataset) delete td.dataset.mshChangeTip;
+            }
+        });
+        if (changesState.loaded) {
+            updateChangesStatusUi(`Изменено извне: ${foreignCount}`, buildForeignSummaryTip(foreignByDate));
+            const logSig = `${changesState.groupId}|${cells.length}|${matchedCells}|${foreignCount}|${cMode}`;
+            if (logSig !== changesState.lastLogSig) {
+                changesState.lastLogSig = logSig;
+                console.log('[МЭШ][journalTools][changes][API]', 'Подсветка применена:', { domCells: cells.length, matchedCells, foreignCount, cMode });
+            }
+        }
+        return foreignCount;
+    }
+
+    async function loadChangedDataForGroup(groupId, forceRefresh = false) {
+        if (!groupId || !changesCfg.isActive || (changesState.loading && !forceRefresh && changesState.groupId === groupId)) return;
+        changesState.abortCtrl?.abort();
+        const ctrl = new AbortController();
+        Object.assign(changesState, { abortCtrl: ctrl, groupId, loading: true, loaded: false, lastLogSig: "" });
+        changesState.cellMap.clear(); changesState.lessonCellMap.clear(); changesState.lessonDates.clear();
+        updateChangesStatusUi('⏳ Загрузка...');
+
+        const apiJson = async (path, sub = 'journalw') => {
+            const r = await fetch(`${getApiBase()}${path}`, { headers: { ...h, 'x-mes-subsystem': sub, 'accept': 'application/json' }, signal: ctrl.signal });
+            if (!r.ok) { console.log('[МЭШ][journalTools][changes][API]', 'Ошибка запроса:', { path, status: r.status }); return null; }
+            return r.json();
+        };
+        let h;
+        try {
+            h = await getHeaders();
+            await loadSchoolTeachersCatalog(h);
+            if (ctrl.signal.aborted) return;
+            if (!h['profile-id'] && schoolCatalogCache.profileId) h['profile-id'] = String(schoolCatalogCache.profileId);
+
+            const myProfileId = String(h['profile-id'] || schoolCatalogCache.profileId || ''), schoolId = schoolCatalogCache.schoolId;
+            let myFio = schoolCatalogCache.myFio || (myProfileId && schoolCatalogCache.teacherMap.get(Number(myProfileId))) || '';
+            if (!myFio && myProfileId) myFio = await resolveTeacherFioById(myProfileId, h, ctrl.signal);
+
+            const groupData = (await apiJson(`/api/ej/plan/teacher/v1/groups/${groupId}`)) || {};
+            const classUnitId = groupData.class_unit_id || groupData.class_unit?.id || classCache.classUnitId;
+            const subjectId = groupData.subject_id, classLevelId = groupData.class_level_id || classCache.classLevelId;
+            const aid = h.aid, now = new Date(), pad = n => String(n).padStart(2, '0');
+            const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, y = now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
+
+            const dateIsoToLessonIds = new Map();
+            const schRaw = await apiJson(`/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${aid}&group_ids=${groupId}&from=${y}-09-01&to=${y + 1}-08-31&page=1&per_page=300`);
+            (Array.isArray(schRaw) ? schRaw : schRaw?.schedule_items || []).forEach(item => {
+                const iso = toDateIso(item);
+                if (item.id && iso) {
+                    const lid = Number(item.id);
+                    dateIsoToLessonIds.set(iso, [...(dateIsoToLessonIds.get(iso) || []), lid]);
+                    changesState.lessonDates.set(lid, `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`);
+                }
+            });
+
+            const markIdToCell = new Map();
+            let marksTotal = 0, marksChanged = 0;
+            for (let page = 1; page <= 5 && !ctrl.signal.aborted; page++) {
+                const mRaw = await apiJson(`/api/ej/core/teacher/v1/marks?group_ids=${groupId}&with_deleted=true&per_page=1000&page=${page}`);
+                const mList = Array.isArray(mRaw) ? mRaw : (mRaw?.marks || mRaw?.data || []);
+                if (!mList.length) break;
+                marksTotal += mList.length;
+                for (const m of mList) {
+                    const cellKey = m.student_profile_id && m.schedule_lesson_id ? `markCell-${m.student_profile_id}_${m.schedule_lesson_id}_${m.control_form_id || 0}` : null;
+                    const lessonKey = m.student_profile_id && m.schedule_lesson_id ? `${m.student_profile_id}_${m.schedule_lesson_id}` : null;
+                    const mVal = m.name ? String(m.name).trim() : '';
+                    if (m.id && (cellKey || lessonKey)) markIdToCell.set(Number(m.id), { cellKey, lessonKey, markVal: mVal });
+
+                    const isDel = !!(m.deleted_by || m.delete_date || m.deleted_at), isMod = !!(m.restored_at || (m.updated_at && m.created_at && m.updated_at !== m.created_at));
+                    if (!isDel && !isMod) continue;
+                    marksChanged++;
+                    const actorId = isDel ? (m.deleted_by || m.teacher_id) : (m.updated_by || m.teacher_id);
+                    const isMe = !!(actorId && myProfileId && String(actorId) === myProfileId);
+                    const actorName = isMe ? myFio : (actorId ? await resolveTeacherFioById(actorId, h, ctrl.signal) : '');
+                    const wTag = Number(m.weight) > 1 ? ` (вес ${m.weight})` : '';
+                    const detail = isDel ? (mVal ? `оценка ${mVal}${wTag} → удалена` : 'оценка → удалена')
+                        : m.restored_at ? (mVal ? `оценка ${mVal}${wTag} (восстановлена)` : 'оценка восстановлена')
+                        : (mVal ? `оценка → ${mVal}${wTag}` : 'оценка изменена');
+                    const entry = { markId: m.id ? Number(m.id) : null, fromApi: true, isMe, hasAccess: !!(isMe || actorName), actorName, dateTime: isDel ? (m.delete_date || m.deleted_at || m.updated_at || '') : (m.restored_at || m.updated_at || ''), detail };
+                    if (cellKey && m.control_form_id) pushChangeEntry(changesState.cellMap, cellKey, entry);
+                    else if (lessonKey) pushChangeEntry(changesState.lessonCellMap, lessonKey, entry);
+                }
+                if (mList.length < 1000) break;
+            }
+
+            const activeAttLessonSet = new Set();
+            if (classLevelId && !ctrl.signal.aborted) {
+                const attList = await apiJson(`/api/ej/core/teacher/v1/attendances?group_ids=${groupId}&class_level_id=${classLevelId}&academic_year_id=${aid}&start_at=01.09.${y}&stop_at=31.08.${y + 1}&page=1&per_page=1000`);
+                if (Array.isArray(attList)) attList.forEach(a => a.student_profile_id && a.schedule_lesson_id && activeAttLessonSet.add(`${a.student_profile_id}_${a.schedule_lesson_id}`));
+            }
+
+            let logsStatuses = [], allLogRows = [];
+            if (schoolId && classUnitId && subjectId && typeof XLSX !== 'undefined' && !ctrl.signal.aborted) {
+                const fmtD = off => { const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - off); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+                const windows = Array.from({ length: 4 }, (_, w) => ({ from: `${fmtD(w * 5 + 4)} 00:00:00`, to: `${fmtD(w * 5)} 23:59:59` }));
+
+                const fetchLogRows = async (win, useTeacher) => {
+                    const tCtrl = new AbortController(), onAbort = () => tCtrl.abort(), tid = setTimeout(() => tCtrl.abort(), 8000);
+                    ctrl.signal.addEventListener('abort', onAbort, { once: true });
+                    try {
+                        const tParam = useTeacher && myProfileId ? `&teacher_id=${myProfileId}` : '';
+                        const logHdr = { authorization: h.authorization, 'profile-id': String(h['profile-id'] || myProfileId || ''), 'x-mes-subsystem': 'teacherweb', 'x-mes-hostid': h['x-mes-hostid'] || '9', 'x-mes-roleid': h['x-mes-roleid'] || '9', aid: h.aid, accept: '*/*' };
+                        const r = await fetch(`${getApiBase()}/api/ej/report/teacher/v1/logs/xlsx?school_id=${schoolId}${tParam}&class_unit_id=${classUnitId}&subject_id=${subjectId}&from_date=${encodeURIComponent(win.from)}&to_date=${encodeURIComponent(win.to)}`, { headers: logHdr, signal: tCtrl.signal });
+                        if (!r.ok) {
+                            const errTxt = await r.text().catch(() => '');
+                            console.log('[МЭШ][journalTools][changes][API]', 'Ответ /logs/xlsx:', { status: r.status, useTeacher, body: errTxt.slice(0, 300) });
+                            return { status: r.status, rows: [] };
+                        }
+                        const wb = XLSX.read(new Uint8Array(await r.arrayBuffer()), { type: 'array' }), ws = wb.Sheets[wb.SheetNames[0]];
+                        if (!ws) return { status: 200, rows: [] };
+                        const [maxR, maxC] = Object.keys(ws).reduce((m, k) => { if (k[0] !== '!') { const p = XLSX.utils.decode_cell(k); m[0] = Math.max(m[0], p.r); m[1] = Math.max(m[1], p.c); } return m; }, [0, 0]);
+                        ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: maxR, c: maxC } });
+                        return { status: 200, rows: XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }).slice(1) };
+                    } catch { return { status: 0, rows: [] }; }
+                    finally { clearTimeout(tid); ctrl.signal.removeEventListener('abort', onAbort); }
+                };
+
+                const hasFullLogs = !myProfileId;
+                for (let i = 0; i < windows.length && !ctrl.signal.aborted; i++) {
+                    const res = await fetchLogRows(windows[i], !!myProfileId);
+                    logsStatuses.push(res.status);
+                    if (res.status === 200) allLogRows.push(...res.rows);
+                }
+
+                allLogRows.sort((a, b) => parseRuTs(a[0]) - parseRuTs(b[0]));
+                const attTimeline = new Map(), myNorm = normFio(myFio);
+
+                for (const [c0, c1, c2] of allLogRows) {
+                    const dt = String(c0 || '').trim(), userFio = String(c1 || '').trim(), info = String(c2 || '').trim();
+                    if (!info) continue;
+                    const isMe = !!(myNorm && normFio(userFio) === myNorm) || (hasFullLogs === false && !!userFio);
+                    const mN = info.match(/(поставлена|удалена)\s+Н\s+(?:ученику|у\s+ученика)\s+.+?\(profile_id:\s*(\d+)\).*?на\s+число\s*(\d{4}-\d{2}-\d{2})/i);
+                    if (mN) {
+                        const act = mN[1].toLowerCase() === 'поставлена' ? 'ADD' : 'DEL', pid = mN[2], ldate = mN[3];
+                        if (act === 'DEL' || isMe) attTimeline.set(`${pid}_${ldate}`, { action: act, isMe });
+                        if (act === 'DEL') (dateIsoToLessonIds.get(ldate) || []).forEach(lId => pushChangeEntry(changesState.lessonCellMap, `${pid}_${lId}`, { fromLog: true, isMe, hasAccess: true, actorName: userFio, dateTime: dt, detail: 'Н → удалена' }));
+                    } else if (/(?:изменена|удалена|восстановлена)\s+оценка/i.test(info)) {
+                        const mMid = info.match(/mark_id\s*=\s*(\d+)/i), mPid = info.match(/profile_id:\s*(\d+)/i), mDate = info.match(/на\s+дату\s*(\d{4}-\d{2}-\d{2})/i);
+                        const mapped = mMid ? markIdToCell.get(Number(mMid[1])) : null;
+                        const entry = { markId: mMid ? Number(mMid[1]) : null, fromLog: true, isMe, hasAccess: true, actorName: userFio, dateTime: dt, detail: parseMarkLogDetail(info, mapped?.markVal || '') };
+                        if (mapped?.cellKey) pushChangeEntry(changesState.cellMap, mapped.cellKey, entry);
+                        else if (mapped?.lessonKey) pushChangeEntry(changesState.lessonCellMap, mapped.lessonKey, entry);
+                        else if (mPid && mDate) (dateIsoToLessonIds.get(mDate[1]) || []).forEach(lId => pushChangeEntry(changesState.lessonCellMap, `${mPid[1]}_${lId}`, entry));
+                    }
+                }
+
+                attTimeline.forEach((ev, key) => {
+                    if (ev.action !== 'ADD' || !ev.isMe) return;
+                    const [pid, ldate] = key.split('_');
+                    if (ldate && ldate <= todayIso) (dateIsoToLessonIds.get(ldate) || []).forEach(lId => {
+                        if (!activeAttLessonSet.has(`${pid}_${lId}`)) pushChangeEntry(changesState.lessonCellMap, `${pid}_${lId}`, { isMe: false, hasAccess: false, actorName: '', dateTime: '', detail: 'Н → удалена' });
+                    });
+                });
+            }
+
+            if (ctrl.signal.aborted) return;
+            changesState.loaded = true;
+            console.log('[МЭШ][journalTools][changes][API]', 'Данные изменений загружены:', { groupId, myProfileId, schoolId, classUnitId, subjectId, aid, marksTotal, marksChanged, logsMode: myProfileId ? 'teacher_id' : 'full', logsStatuses, logsRows: allLogRows.length, cellMapSize: changesState.cellMap.size, lessonCellMapSize: changesState.lessonCellMap.size });
+            applyChangedCellsHighlights();
+        } catch (e) {
+            if (!ctrl.signal.aborted) { console.warn('[МЭШ][journalTools] Ошибка загрузки изменений:', e); updateChangesStatusUi('❌ Ошибка загрузки'); }
+        } finally {
+            if (changesState.abortCtrl === ctrl) changesState.loading = false;
+        }
+    }
+
+    function changedDataHighlight(container, groupId) {
+        if (!container || !groupId) return;
+        const syncUi = () => {
+            const tog = document.getElementById('msh-chg-tog'), body = document.getElementById('msh-chg-body');
+            if (tog) { tog.style.background = changesCfg.isActive ? '#4caf50' : '#ccc'; if (tog.firstElementChild) tog.firstElementChild.style.left = changesCfg.isActive ? '18px' : '2px'; }
+            if (body) body.style.display = changesCfg.isActive ? 'block' : 'none';
+        };
+        if (!document.getElementById('mesh-changes-ui')) {
+            const html = `
+                <div id="mesh-changes-ui" class="mesh-unified-card" style="margin-top:10px;border-top:1px solid #ccc;padding-top:10px">
+                    <div id="msh-chg-head" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-weight:700;color:#333;font-size:13px;gap:6px">
+                        <div>Подсветка изменённых оценок</div>
+                        <div id="msh-chg-tog" style="width:34px;height:18px;flex-shrink:0;background:${changesCfg.isActive ? '#4caf50' : '#ccc'};border-radius:10px;position:relative;transition:.3s">
+                            <div style="width:14px;height:14px;background:#fff;border-radius:50%;position:absolute;top:2px;left:${changesCfg.isActive ? '18px' : '2px'};transition:.3s"></div>
+                        </div>
+                    </div>
+                    <div id="msh-chg-body" style="display:${changesCfg.isActive ? 'block' : 'none'};margin-top:8px;font-size:11px;color:#555">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                            <span id="msh-chg-status" style="line-height:1.3">${changesState.statusText || 'Изменено извне: 0'}</span>
+                            <button id="msh-chg-refresh" title="Обновить данные об изменениях" style="border:1px solid #cbd5e1;background:#f8fafc;color:#334155;border-radius:5px;padding:2px 6px;font-size:11px;cursor:pointer;flex-shrink:0">🔄</button>
+                        </div>
+                    </div>
+                </div>`;
+            const anchor = document.getElementById('mesh-validator-ui') || document.getElementById('msh-cs-w');
+            if (anchor?.parentElement === container) anchor.insertAdjacentHTML(anchor.id === 'mesh-validator-ui' ? 'afterend' : 'beforebegin', html);
+            else container.insertAdjacentHTML('beforeend', html);
+
+            document.getElementById('msh-chg-head').onclick = e => {
+                if (['INPUT', 'BUTTON', 'LABEL'].includes(e.target.tagName)) return;
+                changesCfg.isActive = !changesCfg.isActive; syncUi();
+                const curGid = getGroupId() || groupId;
+                if (changesCfg.isActive) (changesState.loaded && changesState.groupId === curGid) ? applyChangedCellsHighlights() : loadChangedDataForGroup(curGid);
+                else { changesState.abortCtrl?.abort(); changesState.loading = false; clearChangedCellsHighlight(); }
+            };
+            document.getElementById('msh-chg-refresh').onclick = e => { e.stopPropagation(); if (changesCfg.isActive) loadChangedDataForGroup(getGroupId() || groupId, true); };
+        }
+        if (changesState.groupId !== groupId) {
+            changesState.abortCtrl?.abort();
+            Object.assign(changesState, { groupId, loading: false, loaded: false, lastLogSig: "" });
+            changesState.cellMap.clear(); changesState.lessonCellMap.clear(); changesState.lessonDates.clear();
+            clearChangedCellsHighlight();
+            changesCfg.isActive ? loadChangedDataForGroup(groupId) : updateChangesStatusUi('Изменено извне: 0');
+        } else if (changesCfg.isActive) {
+            changesState.loaded ? applyChangedCellsHighlights() : (!changesState.loading && loadChangedDataForGroup(groupId));
+        } else clearChangedCellsHighlight();
+    }
+
     // --- 4.3. ВИДЖЕТ РАСПИСАНИЯ КЛАССА НА СЕГОДНЯ ---
     const csCache = new Map(), grpCache = new Map();
     let csAbort = null;
@@ -1522,10 +1549,10 @@ window.initJournalTools = function () {
                     <div id="msh-cs-b" style="display:${isCol ? 'none' : 'block'};margin-top:4px;"></div>
                 </div>`;
 
-            // Строгое позиционирование: ПОД валидатором оценок
-            const valEl = document.getElementById('mesh-validator-ui');
-            if (valEl && valEl.parentElement === container) {
-                valEl.insertAdjacentHTML('afterend', html);
+            // Строгое позиционирование: ПОД тумблером показа изменений (или валидатором оценок)
+            const anchorEl = document.getElementById('mesh-changes-ui') || document.getElementById('mesh-validator-ui');
+            if (anchorEl && anchorEl.parentElement === container) {
+                anchorEl.insertAdjacentHTML('afterend', html);
             } else {
                 container.insertAdjacentHTML('beforeend', html);
             }
@@ -1539,9 +1566,9 @@ window.initJournalTools = function () {
                 localStorage.setItem('msh_cs_col', col);
             };
         } else {
-            const valEl = document.getElementById('mesh-validator-ui');
-            if (valEl && root.previousElementSibling !== valEl && valEl.parentElement === container) {
-                valEl.after(root);
+            const anchorEl = document.getElementById('mesh-changes-ui') || document.getElementById('mesh-validator-ui');
+            if (anchorEl && root.previousElementSibling !== anchorEl && anchorEl.parentElement === container) {
+                anchorEl.after(root);
             }
         }
 
@@ -1754,7 +1781,7 @@ window.initJournalTools = function () {
         }
 
         const d = new Date();
-        const today = TEST_BIRTHDAY_DATE || `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
+        const today = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
         const birthdayKids = classCache.profiles.filter(p => p.birthDate && p.birthDate.startsWith(today));
 
         document.querySelectorAll('.f0eMcueVzidF1N9SAffu').forEach(r => {
@@ -1781,13 +1808,14 @@ window.initJournalTools = function () {
             if (aS) {
                 const aV = parseFloat(aS.textContent.replace(',', '.'));
                 const ws = getWeightedMarks(r).reduce((acc, m) => acc + m.weight, 0); 
-                aS.classList.toggle('mshhlpr-rainbow-bg', !isNaN(aV) && aV <= 2.50);
+                const thr = typeof getMeshMarkThresholds === 'function' ? getMeshMarkThresholds(schoolRounding) : { min3: 2.51, min4: 3.51, min5: 4.51 };
+                aS.classList.toggle('mshhlpr-rainbow-bg', !isNaN(aV) && calcRoundMark(aV) === 2);
                 let tt = `Средний балл: ${aV}`;
                 if (!isNaN(aV) && ws > 0) {
-                    const t = aV < 2.6 ? 2.6 : aV < 3.6 ? 3.6 : aV < 4.6 ? 4.6 : 0;
+                    const t = aV < thr.min3 ? thr.min3 : aV < thr.min4 ? thr.min4 : aV < thr.min5 ? thr.min5 : 0;
                     if (t) { 
                         const n = Math.max(0, Math.ceil((t * ws - aV * ws) / (5 - t))); 
-                        tt += `\n👉 До оценки ${t < 3 ? 3 : t < 4 ? 4 : 5} нужно пятёрок (с весом 1): ${n > 50 ? '>50' : n}`; 
+                        tt += `\n👉 До оценки ${t <= thr.min3 ? 3 : t <= thr.min4 ? 4 : 5} нужно пятёрок (с весом 1): ${n > 50 ? '>50' : n}`; 
                     }
                 }
                 aS.title = tt;
@@ -1822,108 +1850,6 @@ window.initJournalTools = function () {
         window.__studentCardBind = true;
     }
 
-    async function resolveStudentMentor(raw, studentId, groupId, h) {
-        let unitId = raw?.class_unit?.id || raw?.class_unit_id;
-        let unitName = raw?.class_unit?.name || raw?.class_unit_name;
-
-        if (!unitId && classCache.classUnitId) unitId = classCache.classUnitId;
-        if (!unitName && classCache.className) unitName = classCache.className;
-
-        if (!unitId || !unitName) {
-            try {
-                if (groupId) {
-                    const authHeaders = h || await getHeaders();
-                    const groupData = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...authHeaders, "x-mes-subsystem": "journalw" } })).json();
-                    if (!unitId) unitId = groupData.class_unit_id || groupData.class_unit?.id;
-                    if (!unitName) unitName = groupData.class_unit_name || groupData.name;
-                }
-            } catch (e) {}
-        }
-
-        // 1. Если классрук уже определен в открытом журнале:
-        if (classCache.mentorName && !/загрузка|ошибка|не назначен|^—$/i.test(classCache.mentorName)) {
-            return classCache.mentorName;
-        }
-
-        // 2. Определение через справочник классов школы (до 2-х запросов)
-        let mentorName = null;
-        if (!schoolCatalogCache.disabled) {
-            for (let attempt = 1; attempt <= 2; attempt++) {
-                try {
-                    mentorName = await getMentorByClass(unitId, unitName, h);
-                    if (mentorName && mentorName !== 'Не назначен' && mentorName !== '—') {
-                        return mentorName;
-                    }
-                } catch (e) {}
-                if (attempt === 1) await sleep(200);
-            }
-        }
-
-        // 3. Fallback на старый вариант определения классного руководителя после 2-х неудачных запросов:
-        // Прямой поиск в объекте ученика (mentors, curators, class_unit)
-        mentorName = findMentorInList(raw?.mentors) ||
-                     findMentorInList(raw?.class_unit?.mentors) ||
-                     findMentorInList(raw?.class_unit?.curators) ||
-                     findMentorInList(raw?.curators) ||
-                     findMentorInList(raw?.mentor) ||
-                     findMentorInList(raw?.curator) ||
-                     findMentorInList(raw?.class_unit?.mentor) ||
-                     findMentorInList(raw?.class_unit?.curator) ||
-                     findMentorInList(raw?.class_unit?.teachers) ||
-                     extractMentorName(raw?.class_unit?.mentor_name) ||
-                     extractMentorName(raw?.class_unit?.curator_name) ||
-                     extractMentorName(raw?.class_unit?.teacher_name);
-        if (mentorName) return mentorName;
-
-        // Боковая панель журнала (если классрук уже отображается)
-        const sbEl = document.getElementById('mshhlpr-mentor-name');
-        const sbName = (sbEl?.getAttribute('title') || sbEl?.textContent || '').trim();
-        if (sbName && !/загрузка|ошибка|не назначен|^—$/i.test(sbName)) {
-            return sbName;
-        }
-
-        // Старый вариант: повторный запрос профиля ученика
-        if (studentId) {
-            try {
-                const res = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${studentId}?with_user_info=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } });
-                if (res.ok) {
-                    const p = await res.json();
-                    mentorName = findMentorInList(p.mentors) ||
-                                 findMentorInList(p.class_unit?.mentors) ||
-                                 findMentorInList(p.class_unit?.curators) ||
-                                 findMentorInList(p.curators) ||
-                                 findMentorInList(p.mentor) ||
-                                 findMentorInList(p.class_unit?.mentor);
-                    if (mentorName) return mentorName;
-                }
-            } catch {}
-        }
-
-        // 5. Локальные базы учеников школы и своих учеников (chrome.storage.local)
-        try {
-            const storages = await new Promise(r => chrome.storage.local.get(null, r));
-            for (const [k, val] of Object.entries(storages || {})) {
-                if (k.startsWith('mesh_all_pupils_data_') && val && typeof val === 'object') {
-                    for (const arr of Object.values(val)) {
-                        if (Array.isArray(arr)) {
-                            const match = arr.find(s => String(s.id) === String(studentId) || (s["ID System"] && String(s["ID System"]) === String(studentId)));
-                            if (match && match.mentorName && !/не назначен|^—$/i.test(match.mentorName)) {
-                                return match.mentorName;
-                            }
-                        }
-                    }
-                } else if (k.startsWith('mesh_students_data_') && Array.isArray(val)) {
-                    const match = val.find(s => String(s.id) === String(studentId) || (s["ID System"] && String(s["ID System"]) === String(studentId)));
-                    if (match && match["Кл. рук"] && !/не назначен|^—$/i.test(match["Кл. рук"])) {
-                        return match["Кл. рук"];
-                    }
-                }
-            }
-        } catch {}
-
-        return 'Не назначен';
-    }
-
     async function openCustomStudentCard(studentName) {
         const groupId = getGroupId(); if (!groupId) return;
 
@@ -1938,7 +1864,7 @@ window.initJournalTools = function () {
             const h = await getHeaders();
             let studentId = null;
 
-            if (!classCache.isLoaded) await ensureClassLoaded(groupId);
+            if (!classCache.isLoaded || classCache.groupId !== groupId) await ensureClassLoaded(groupId);
             
             let cachedStudent = classCache.profiles.find(p => 
                 p.name === studentName || 
@@ -1947,27 +1873,18 @@ window.initJournalTools = function () {
                 p.name.startsWith(studentName)
             );
 
-            if (cachedStudent) {
-                studentId = cachedStudent.id;
-            } else {
-                const archRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles?group_ids=${groupId}&with_archived_groups=true&with_user_info=true&per_page=150`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } });
-                if (archRes.ok) {
-                    const rawList = await archRes.json();
-                    const list = Array.isArray(rawList) ? rawList : (rawList.student_profiles || []);
-                    const found = list.find(s => {
-                        const p = s.user || s.person || s;
-                        const fn = `${p.last_name} ${p.first_name} ${p.middle_name || ''}`.trim();
-                        const sn = `${p.last_name} ${p.first_name}`.trim();
-                        return fn === studentName || sn === studentName || studentName.startsWith(sn) || fn.startsWith(studentName);
-                    });
-                    if (found) studentId = found.id;
-                }
-            }
+            if (!cachedStudent?.id) throw new Error('Не удалось найти ученика в списке класса.');
+            studentId = cachedStudent.id;
 
-            if (!studentId) throw new Error('Не удалось найти ученика в списке класса.');
-
-            const raw = await (await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${studentId}?with_user_info=true&with_attendances_count=true&with_archived_groups=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json();
-            const mentorName = await resolveStudentMentor(raw, studentId, groupId, h);
+            const raw = cachedStudent?.raw || (await (await fetch(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles/${studentId}?with_user_info=true&with_parents=true&with_mentors=true&with_attendances_count=true&with_archived_groups=true`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } })).json());
+            const mentorName = (classCache.mentorName && !/загрузка|ошибка|не назначен|^—$/i.test(classCache.mentorName))
+                ? classCache.mentorName
+                : (findMentorInList(raw?.mentors)
+                    || findMentorInList(raw?.class_unit?.mentors)
+                    || findMentorInList(raw?.class_unit?.curators)
+                    || findMentorInList(raw?.curators)
+                    || findMentorInList(raw?.mentor)
+                    || 'Не назначен');
             if (mentorName && mentorName !== 'Не назначен') {
                 classCache.mentorName = mentorName;
                 const sbNameEl = document.getElementById('mshhlpr-mentor-name');
@@ -2055,6 +1972,7 @@ window.initJournalTools = function () {
                     getMentor(ui.body, gId, ui.autoFitText);
                     classLists(ui.body); 
                     await marksValidator(ui.body, gId); // Строго перед расписанием
+                    changedDataHighlight(ui.body, gId);
                     classScheduleWidget(ui.body, gId);
                     lastGroupId = gId;
                 }
@@ -2062,6 +1980,7 @@ window.initJournalTools = function () {
             } else { 
                 document.getElementById('mshhlpr-journal-sidebar')?.remove(); 
                 document.querySelector('.GMR0YmfCRS7L64NE4EFF')?.classList.remove('mshhlpr-has-sidebar-expanded', 'mshhlpr-has-sidebar-collapsed');
+                clearChangedCellsHighlight();
                 lastGroupId = null; 
             }
             isScheduled = false;
@@ -2077,6 +1996,7 @@ window.initJournalTools = function () {
                 getMentor(ui.body, initGid, ui.autoFitText); 
                 classLists(ui.body); 
                 await marksValidator(ui.body, initGid); // Строго перед расписанием
+                changedDataHighlight(ui.body, initGid);
                 classScheduleWidget(ui.body, initGid);
                 lastGroupId = initGid; 
             })();

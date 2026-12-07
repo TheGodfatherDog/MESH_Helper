@@ -6,14 +6,7 @@
     const getApiBase = () => (typeof getMeshApiBase === 'function' ? getMeshApiBase() : (window.getMeshApiBase?.() || location.origin));
     const BTN_ID = 'mesh-debtors-btn';
     const TARGET_PATH = '/teacher/study-process/journal/my';
-    const SUPS = { 1: '', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
     const KIND_ORDER = { quarter: 1, trimester: 2, halfyear: 3, module: 4 };
-    const META = {
-        quarter:   { kind: 'quarter',   singular: 'четверть',  plural: 'четверти',  short: 'ч.' },
-        trimester: { kind: 'trimester', singular: 'триместр',  plural: 'триместры', short: 'тр.' },
-        halfyear:  { kind: 'halfyear',  singular: 'полугодие', plural: 'полугодия', short: 'п/г' },
-        module:    { kind: 'module',    singular: 'модуль',    plural: 'модули',    short: 'мод.' }
-    };
 
     const schedCache = new Map();
     const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -21,30 +14,9 @@
     const fmtDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     const ruDate = iso => iso?.length >= 10 ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : '';
     const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    const normDate = raw => typeof normMeshIsoDate === 'function' ? normMeshIsoDate(raw) : '';
 
-    function normDate(raw) {
-        if (!raw) return '';
-        if (Array.isArray(raw) && raw.length >= 3) return `${raw[0]}-${pad(raw[1])}-${pad(raw[2])}`;
-        const s = String(raw).trim();
-        const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-        if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-        const ru = s.match(/^(\d{2})\.(\d{2})\.(\d{4})/);
-        return ru ? `${ru[3]}-${ru[2]}-${ru[1]}` : '';
-    }
-
-    function resolveAid(aid) {
-        const ok = v => { const n = Number(v); return n > 0 && n < 100 ? n : 0; };
-        let res = ok(aid) || ok(new URLSearchParams(location.search).get('academic_year_id'));
-        if (!res) {
-            try {
-                for (const r of performance.getEntriesByType('resource').reverse()) {
-                    const m = r.name.match(/[?&]academic_year_id=(\d+)/);
-                    if (m && (res = ok(m[1]))) break;
-                }
-            } catch {}
-        }
-        return res || 14;
-    }
+    let activeRounding = null;
 
     const parseClassKey = cls => {
         const m = String(cls || '').trim().match(/^(\d+)(?:[-_ ]*(\d+))?\s*([а-яА-Яa-zA-Z]*)/);
@@ -53,115 +25,17 @@
 
     const cmpClasses = (a, b) => (a.g - b.g) || (a.s - b.s) || a.l.localeCompare(b.l, 'ru');
 
-    const getMarkStyle = avg => {
-        if (avg === null || isNaN(avg)) return { bg: '#f1f5f9', color: '#64748b', border: '#e2e8f0', text: '—' };
-        const r = Number(avg.toFixed(2));
-        if (r >= 4.5) return { bg: '#dcfce7', color: '#15803d', border: '#bbf7d0', text: avg.toFixed(2) };
-        if (r >= 3.5) return { bg: '#e0f2fe', color: '#0369a1', border: '#bae6fd', text: avg.toFixed(2) };
-        if (r > 2.5)  return { bg: '#fef3c7', color: '#b45309', border: '#fde68a', text: avg.toFixed(2) };
-        return { bg: '#fee2e2', color: '#b91c1c', border: '#fecaca', text: avg.toFixed(2) };
-    };
-
-    // === АТТЕСТАЦИОННЫЕ ПЕРИОДЫ ===
-
-    function parsePeriods(raw) {
-        const list = Array.isArray(raw) ? raw : (raw?.periods || raw?.attestation_periods || []);
-        const items = list.reduce((acc, p) => {
-            if (!p || p.deleted_at || p.is_vacation || p.is_year) return acc;
-            const rawName = String(p.name || p.title || '').trim(), low = rawName.toLowerCase();
-            if (/каникул|^(учебный\s+)?год$|^годов|^итогов/.test(low)) return acc;
-            acc.push({
-                id: p.id ?? null,
-                num: Number(p.number ?? p.ordinal ?? rawName.match(/\d+/)?.[0]) || 0,
-                rawName,
-                startDate: normDate(p.begin_date || p.start_date || p.start_at),
-                endDate: normDate(p.end_date || p.finish_date || p.stop_at)
-            });
-            return acc;
-        }, []).sort((a, b) => (a.startDate && b.startDate && a.startDate !== b.startDate ? a.startDate.localeCompare(b.startDate) : a.num - b.num));
-
-        if (!items.length) return null;
-
-        const txt = `${raw?.name || ''} ${items.map(x => x.rawName).join(' ')}`.toLowerCase();
-        const kind = txt.includes('четверт') ? 'quarter'
-            : (txt.includes('полугод') || txt.includes('семестр')) ? 'halfyear'
-            : txt.includes('триместр') ? 'trimester'
-            : txt.includes('модул') ? 'module'
-            : items.length === 4 ? 'quarter' : items.length === 2 ? 'halfyear' : items.length >= 5 ? 'module' : 'trimester';
-        const meta = META[kind];
-
-        return {
-            meta,
-            isFallback: false,
-            periods: items.map((p, i) => ({
-                ...p,
-                number: i + 1,
-                name: p.rawName || `${i + 1} ${meta.singular}`,
-                shortName: `${i + 1} ${meta.short}`
-            }))
-        };
-    }
-
-    function fallbackPeriods(marks) {
-        const d0 = marks.map(m => normDate(m.date || m.lesson_date)).filter(Boolean).sort()[0];
-        const now = new Date();
-        const y = d0 ? (+d0.slice(5, 7) >= 8 ? +d0.slice(0, 4) : +d0.slice(0, 4) - 1) : (now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1);
-        const ny = y + 1, feb = ((ny % 4 === 0 && ny % 100 !== 0) || ny % 400 === 0) ? 29 : 28;
-        return {
-            meta: META.trimester,
-            isFallback: true,
-            periods: [
-                { id: null, number: 1, name: '1 триместр', shortName: '1 тр.', startDate: `${y}-09-01`, endDate: `${y}-11-30` },
-                { id: null, number: 2, name: '2 триместр', shortName: '2 тр.', startDate: `${y}-12-01`, endDate: `${ny}-02-${feb}` },
-                { id: null, number: 3, name: '3 триместр', shortName: '3 тр.', startDate: `${ny}-03-01`, endDate: `${ny}-05-31` }
-            ]
-        };
-    }
-
-    function matchPeriod(mark, periods) {
-        if (!periods?.length) return null;
-        const pid = mark.attestation_period_id ?? mark.study_period_id ?? mark.period_id;
-        if (pid != null) {
-            const hit = periods.find(p => p.id != null && String(p.id) === String(pid));
-            if (hit) return hit;
-        }
-        const iso = normDate(mark.date || mark.lesson_date || mark.created_at);
-        if (!iso) return null;
-        return periods.find(p => p.startDate && p.endDate && iso >= p.startDate && iso <= p.endDate)
-            || [...periods].reverse().find(p => p.startDate && iso >= p.startDate)
-            || periods[0];
-    }
-
-    function activePeriodNum(periods, marks = []) {
-        if (!periods?.length) return null;
-        const today = fmtDate(new Date());
-        const cur = periods.find(p => p.startDate && p.endDate && today >= p.startDate && today <= p.endDate)
-            || [...periods].reverse().find(p => p.startDate && today >= p.startDate);
-        if (cur) return cur.number;
-        const nums = marks.map(m => matchPeriod(m, periods)?.number).filter(Boolean);
-        return nums.length ? Math.max(...nums) : periods[0].number;
-    }
-
     // === API И СБОР ДАННЫХ ===
 
     async function getAuth() {
         const s = typeof getMeshAuthSession === 'function' ? await getMeshAuthSession() : null;
         if (!s?.token) throw new Error('Сессионный токен не найден. Обновите страницу.');
         let pid = s.profileId || '';
-        if (!pid) {
-            try {
-                const r = await fetch(`${getApiBase()}/api/ej/acl/v1/sessions`, {
-                    method: 'POST',
-                    headers: { accept: 'application/json', 'content-type': 'application/json', authorization: `Bearer ${s.token}`, 'x-mes-subsystem': 'teacherweb', 'x-mes-hostid': '9', 'x-mes-roleid': '9' },
-                    body: JSON.stringify({ auth_token: s.token })
-                });
-                if (r.ok) {
-                    const d = await r.json();
-                    pid = (d.profiles?.find(p => (p.type || p.profile_type) === 'teacher') || d.profiles?.[0])?.id || '';
-                }
-            } catch {}
+        if (!pid && typeof getMeshSessionInfo === 'function') {
+            pid = (await getMeshSessionInfo({ token: s.token }))?.profileId || '';
         }
-        return { token: s.token, pid, aid: resolveAid(s.aid) };
+        const aid = typeof resolveMeshAcademicYearId === 'function' ? await resolveMeshAcademicYearId(s.aid) : String(s.aid || '14');
+        return { token: s.token, pid, aid };
     }
 
     async function apiGet(path, sub, signal, auth) {
@@ -187,7 +61,7 @@
             if (!id) continue;
             const k = `${getApiBase()}_${auth.aid}_${type}_${id}`;
             if (schedCache.has(k)) return schedCache.get(k);
-            const parsed = parsePeriods(await apiGet(`/api/ej/core/teacher/v1/${ep}/${id}`, 'journalw', signal, auth));
+            const parsed = parseMeshPeriods(await apiGet(`/api/ej/core/teacher/v1/${ep}/${id}`, 'journalw', signal, auth));
             if (parsed) { schedCache.set(k, parsed); return parsed; }
         }
         return null;
@@ -229,17 +103,21 @@
 
     async function fetchRawData(onProgress, signal) {
         const auth = await getAuth();
+        const rounding = typeof getMeshSchoolRounding === 'function' ? await getMeshSchoolRounding(null, auth.aid) : null;
+        activeRounding = rounding;
         onProgress?.(10, 'Запрос списка ваших классов...');
         const prof = await apiGet(`/api/ej/core/teacher/v1/teacher_profiles/${auth.pid}?with_assigned_groups=true&with_replacement_groups=true`, 'teacherweb', signal, auth);
         const gIds = [...new Set([...(prof?.assigned_group_ids || []), ...(prof?.replacement_group_ids || [])].map(Number).filter(Boolean))];
-        if (!gIds.length) return { groups: [], weeklyMap: {}, savedMin: {}, pupils: {}, marks: [], groupSched: {}, catalog: { kinds: [], isMixed: false, defaultKey: 'all' } };
+        if (!gIds.length) return { groups: [], weeklyMap: {}, savedMin: {}, pupils: {}, marks: [], groupSched: {}, rounding, catalog: { kinds: [], isMixed: false, defaultKey: 'all' } };
+
+        const fetchChunks = async (ids, size, fn) => { for (let i = 0; i < ids.length; i += size) await fn(ids.slice(i, i + size).join(',')); };
 
         onProgress?.(22, 'Загрузка групп и графиков периодов...');
         const groups = [];
-        for (let i = 0; i < gIds.length; i += 50) {
-            const r = await apiGet(`/api/ej/plan/teacher/v1/groups?group_ids=${gIds.slice(i, i + 50).join(',')}&academic_year_id=${auth.aid}&with_periods_schedule_id=true&per_page=100`, 'journalw', signal, auth);
+        await fetchChunks(gIds, 50, async chunk => {
+            const r = await apiGet(`/api/ej/plan/teacher/v1/groups?group_ids=${chunk}&academic_year_id=${auth.aid}&with_periods_schedule_id=true&per_page=100`, 'journalw', signal, auth);
             groups.push(...(Array.isArray(r) ? r : (r?.groups || [])));
-        }
+        });
 
         // Уникальные графики аттестационных периодов
         const pairs = new Map();
@@ -265,7 +143,7 @@
         if (!primarySched) {
             const list = await apiGet(`/api/ej/core/teacher/v1/attestation_periods_schedules?academic_year_id=${auth.aid}`, 'journalw', signal, auth);
             for (const it of (Array.isArray(list) ? list : (list?.attestation_periods_schedules || list?.data || []))) {
-                if ((primarySched = parsePeriods(it))) break;
+                if ((primarySched = parseMeshPeriods(it))) break;
             }
         }
 
@@ -285,25 +163,34 @@
         onProgress?.(60, 'Загрузка списка учеников...');
         const sIds = [...new Set(groups.flatMap(g => (g.student_ids || []).map(Number)))];
         const pupils = {};
-        for (let i = 0; i < sIds.length; i += 60) {
-            const r = await apiGet(`/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${sIds.slice(i, i + 60).join(',')}`, 'teacherweb', signal, auth).catch(() => []);
+        await fetchChunks(sIds, 150, async chunk => {
+            const r = await apiGet(`/api/ej/core/teacher/v1/student_profiles?ids=${chunk}&academic_year_id=${auth.aid}&with_deleted=false&per_page=250`, 'teacherweb', signal, auth).catch(() => null);
+            const list = Array.isArray(r) ? r : (r?.student_profiles || r?.data || []);
+            list.forEach(p => {
+                const u = p?.user || {};
+                const fio = String(p?.user_name || p?.full_name || [u.last_name, u.first_name, u.middle_name].filter(Boolean).join(' ') || p?.short_name || '').trim();
+                if (p?.id && fio) pupils[Number(p.id)] = fio;
+            });
+        });
+        const missingIds = sIds.filter(id => !pupils[id]);
+        await fetchChunks(missingIds, 100, async chunk => {
+            const r = await apiGet(`/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${chunk}`, 'teacherweb', signal, auth).catch(() => []);
             (Array.isArray(r) ? r : []).forEach(p => { pupils[p.id || p.profile_id] = p.full_name || `${p.last_name || ''} ${p.first_name || ''}`.trim(); });
-        }
+        });
 
         onProgress?.(76, 'Загрузка оценок по всем группам...');
         const marks = [];
-        for (let i = 0; i < gIds.length; i += 40) {
-            const chunk = gIds.slice(i, i + 40).join(',');
+        await fetchChunks(gIds, 40, async chunk => {
             for (let page = 1; ; page++) {
-                const r = await apiGet(`/api/ej/core/teacher/v1/marks?group_ids=${chunk}&per_page=1000&page=${page}`, 'journalw', signal, auth);
+                const r = await apiGet(`/api/ej/core/teacher/v1/marks?group_ids=${chunk}&with_non_numeric_entries=true&per_page=1000&page=${page}`, 'journalw', signal, auth);
                 if (!Array.isArray(r) || !r.length) break;
                 r.forEach(m => { if (!m.deleted_by && !m.deleted_at) marks.push(m); });
                 if (r.length < 1000) break;
                 await sleep(120);
             }
-        }
+        });
 
-        const fb = primarySched || fallbackPeriods(marks);
+        const fb = primarySched || buildMeshFallbackPeriods(marks);
         const groupSched = {};
         const kindsMap = new Map();
         groups.forEach(g => {
@@ -321,9 +208,9 @@
             .map(e => ({ ...e, periods: [...e.pMap.values()].sort((a, b) => a.number - b.number) }))
             .sort((a, b) => (KIND_ORDER[a.kind] || 9) - (KIND_ORDER[b.kind] || 9));
         const isMixed = kinds.length > 1;
-        const defaultKey = isMixed ? 'current' : (kinds.length === 1 ? `${kinds[0].kind}:${activePeriodNum(kinds[0].periods, marks) || 1}` : 'all');
+        const defaultKey = isMixed ? 'current' : (kinds.length === 1 ? `${kinds[0].kind}:${detectMeshActivePeriod(kinds[0].periods, marks) || 1}` : 'all');
 
-        return { groups, weeklyMap, savedMin, pupils, marks, groupSched, catalog: { kinds, isMixed, defaultKey } };
+        return { groups, weeklyMap, savedMin, pupils, marks, groupSched, rounding, catalog: { kinds, isMixed, defaultKey } };
     }
 
     /** Синхронный пересчёт таблицы под выбранный период (0 запросов к API) */
@@ -349,7 +236,7 @@
             let target = null, pLabel = 'Весь год', pFull = 'Весь учебный год';
 
             if (periodKey === 'current') {
-                const n = activePeriodNum(s?.periods, gMarksAll);
+                const n = detectMeshActivePeriod(s?.periods, gMarksAll);
                 target = s?.periods?.find(p => p.number === n) || s?.periods?.[0] || null;
             } else if (reqKind) {
                 if (s?.meta.kind !== reqKind) { skippedGroups++; return; }
@@ -363,7 +250,7 @@
             }
 
             totalGroups++;
-            const gMarks = target ? gMarksAll.filter(m => matchPeriod(m, s.periods)?.number === target.number) : gMarksAll;
+            const gMarks = target ? gMarksAll.filter(m => matchMeshMarkPeriod(m, s.periods)?.number === target.number) : gMarksAll;
             periodMarksCount += gMarks.length;
 
             const byStu = new Map();
@@ -386,12 +273,14 @@
 
             sIds.forEach(sid => {
                 const id = Number(sid);
-                const nums = (byStu.get(id) || []).filter(m => !isNaN(parseInt(m.name, 10)))
+                const stuMarks = byStu.get(id) || [];
+                const pointsCount = stuMarks.filter(m => m.is_point === true).length;
+                const nums = stuMarks.filter(m => !isNaN(parseInt(m.name, 10)))
                     .sort((a, b) => normDate(a.date || a.lesson_date).localeCompare(normDate(b.date || b.lesson_date)));
                 let wSum = 0, wTot = 0;
                 nums.forEach(x => { const w = Number(x.weight) || 1; wSum += parseInt(x.name, 10) * w; wTot += w; });
                 const avg = wTot > 0 ? wSum / wTot : null;
-                const isTwo = avg !== null && Number(avg.toFixed(2)) <= 2.5;
+                const isTwo = avg !== null && (typeof roundMeshMark === 'function' ? roundMeshMark(avg, raw.rounding) <= 2 : Number(avg.toFixed(2)) <= 2.5);
                 const isLow = nums.length < minMarks;
 
                 if (isTwo || isLow) {
@@ -401,10 +290,11 @@
                         clsKey: parseClassKey(clsName),
                         subject,
                         marksCount: nums.length,
+                        pointsCount,
                         minMarks,
                         minHint,
                         avg,
-                        marksStr: nums.map(x => `${x.name}${SUPS[x.weight || 1] ?? `^${x.weight}`}`).join(' ') || 'нет оценок',
+                        marksStr: nums.map(x => `${x.name}${typeof getMeshSup === 'function' ? getMeshSup(x.weight || 1) : ''}`).join(' ') || 'нет оценок',
                         isTwo,
                         isLow,
                         pLabel,
@@ -456,20 +346,7 @@
 
         const ov = document.createElement('div');
         ov.className = 'mshhlpr-modal-overlay';
-        ov.innerHTML = `
-            <div class="mshhlpr-modal-content" style="width:min(1180px,96vw);max-width:98vw;height:88vh;display:flex;flex-direction:column;overflow:hidden;background:#fff;border-radius:12px;box-shadow:0 20px 40px rgba(0,0,0,.25)">
-                <div class="mshhlpr-modal-header" style="flex-shrink:0;padding:12px 20px;background:linear-gradient(135deg,#e11d48,#be123c)!important;display:flex;align-items:center;justify-content:space-between">
-                    <div style="display:flex;align-items:center;gap:10px">
-                        <span style="font-size:18px">⚠️</span>
-                        <div>
-                            <div style="font-size:15px;font-weight:800;color:#fff">Двоечники и мало оценок для аттестации</div>
-                            <div id="msh-deb-sub" style="font-size:11.5px;color:rgba(255,255,255,.88)">Аудит успеваемости в ваших учебных классах</div>
-                        </div>
-                    </div>
-                    <button class="mshhlpr-modal-close" style="color:#fff;background:none;border:none;font-size:22px;cursor:pointer;line-height:1">&times;</button>
-                </div>
-                <div id="msh-deb-body" style="flex:1;display:flex;flex-direction:column;overflow:hidden;background:#f8fafc"></div>
-            </div>`;
+        ov.innerHTML = `<div class="mshhlpr-modal-content" style="width:min(1180px,96vw);max-width:98vw;height:88vh;display:flex;flex-direction:column;overflow:hidden;background:#fff;border-radius:12px;box-shadow:0 20px 40px rgba(0,0,0,.25)"><div class="mshhlpr-modal-header" style="flex-shrink:0;padding:12px 20px;background:linear-gradient(135deg,#e11d48,#be123c)!important;display:flex;align-items:center;justify-content:space-between"><div style="display:flex;align-items:center;gap:10px"><span style="font-size:18px">⚠️</span><div><div style="font-size:15px;font-weight:800;color:#fff">Двоечники и мало оценок для аттестации</div><div id="msh-deb-sub" style="font-size:11.5px;color:rgba(255,255,255,.88)">Аудит успеваемости в ваших учебных классах</div></div></div><button class="mshhlpr-modal-close" style="color:#fff;background:none;border:none;font-size:22px;cursor:pointer;line-height:1">&times;</button></div><div id="msh-deb-body" style="flex:1;display:flex;flex-direction:column;overflow:hidden;background:#f8fafc"></div></div>`;
         document.body.appendChild(ov);
 
         let abortCtrl = null, savedPeriodKey = null;
@@ -483,14 +360,7 @@
         const load = async () => {
             abortCtrl?.abort();
             abortCtrl = new AbortController();
-            body.innerHTML = `
-                <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:12px">
-                    <div class="mshhlpr-loader-icon" style="font-size:28px">⏳</div>
-                    <div id="msh-deb-t" style="font-size:14px;font-weight:700;color:#e11d48">Подготовка к анализу...</div>
-                    <div style="width:260px;height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden">
-                        <div id="msh-deb-b" style="width:10%;height:100%;background:#e11d48;transition:width .2s"></div>
-                    </div>
-                </div>`;
+            body.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:12px"><div class="mshhlpr-loader-icon" style="font-size:28px">⏳</div><div id="msh-deb-t" style="font-size:14px;font-weight:700;color:#e11d48">Подготовка к анализу...</div><div style="width:260px;height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden"><div id="msh-deb-b" style="width:10%;height:100%;background:#e11d48;transition:width .2s"></div></div></div>`;
             const tEl = body.querySelector('#msh-deb-t'), bEl = body.querySelector('#msh-deb-b');
             try {
                 const raw = await fetchRawData((p, txt) => { if (bEl) bEl.style.width = `${p}%`; if (tEl) tEl.textContent = txt; }, abortCtrl.signal);
@@ -510,44 +380,7 @@
         let periodKey = validKey(initPeriod) ? initPeriod : defaultKey;
         let filter = 'all', selClass = 'all', res = null;
 
-        box.innerHTML = `
-            <div style="display:flex;flex-direction:column;height:100%;overflow:hidden">
-                <div id="msh-deb-pbar" style="background:#fff;border-bottom:1px solid #e2e8f0;padding:8px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;flex-shrink:0">
-                    <div id="msh-deb-pchips" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"></div>
-                    <div id="msh-deb-pdates" style="font-size:11.5px;color:#64748b;font-weight:600"></div>
-                </div>
-                <div style="background:#fff;border-bottom:1px solid #e2e8f0;padding:10px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;flex-shrink:0">
-                    <div id="msh-deb-fchips" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"></div>
-                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <span style="font-size:12px;color:#64748b;font-weight:700">Класс:</span>
-                        <select id="msh-deb-cls" class="mshhlpr-select" style="height:32px;font-size:12px;font-weight:700;width:auto;min-width:110px"></select>
-                        <button id="msh-deb-copy" class="mshhlpr-universal-toggle-btn mshhlpr-compact-toggle" style="background:#4f46e5!important;height:32px;padding:0 12px;border:none!important;border-radius:6px!important;cursor:pointer">
-                            <span class="mshhlpr-universal-toggle-text" style="color:#fff!important;font-weight:700;font-size:12px">📋 Скопировать список</span>
-                        </button>
-                        <button id="msh-deb-reload" title="Обновить данные с сервера" style="width:32px;height:32px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;font-size:15px">🔄</button>
-                    </div>
-                </div>
-                <div id="msh-deb-warn" style="display:none;background:#fffbeb;border-bottom:1px solid #fde68a;padding:7px 18px;font-size:12px;color:#92400e;font-weight:600;flex-shrink:0"></div>
-                <div style="flex:1;overflow:auto">
-                    <table class="msh-deb-tbl">
-                        <thead><tr>
-                            <th style="width:34px;text-align:center">№</th>
-                            <th style="width:62px;text-align:center">Класс</th>
-                            <th style="min-width:180px">ФИО ученика</th>
-                            <th style="min-width:135px">Предмет</th>
-                            <th style="width:74px;text-align:center">Ср. балл</th>
-                            <th style="width:78px;text-align:center">Оценок</th>
-                            <th style="min-width:120px">Текущие оценки</th>
-                            <th>Статус / Причина</th>
-                        </tr></thead>
-                        <tbody id="msh-deb-tb"></tbody>
-                    </table>
-                </div>
-                <div style="background:#fff;border-top:1px solid #e2e8f0;padding:8px 18px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;color:#64748b;flex-shrink:0">
-                    <div id="msh-deb-foot"></div>
-                    <div id="msh-deb-cnt"></div>
-                </div>
-            </div>`;
+        box.innerHTML = `<div style="display:flex;flex-direction:column;height:100%;overflow:hidden"><div id="msh-deb-pbar" style="background:#fff;border-bottom:1px solid #e2e8f0;padding:8px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;flex-shrink:0"><div id="msh-deb-pchips" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"></div><div id="msh-deb-pdates" style="font-size:11.5px;color:#64748b;font-weight:600"></div></div><div style="background:#fff;border-bottom:1px solid #e2e8f0;padding:10px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;flex-shrink:0"><div id="msh-deb-fchips" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:12px;color:#64748b;font-weight:700">Класс:</span><select id="msh-deb-cls" class="mshhlpr-select" style="height:32px;font-size:12px;font-weight:700;width:auto;min-width:110px"></select><button id="msh-deb-copy" class="mshhlpr-universal-toggle-btn mshhlpr-compact-toggle" style="background:#4f46e5!important;height:32px;padding:0 12px;border:none!important;border-radius:6px!important;cursor:pointer"><span class="mshhlpr-universal-toggle-text" style="color:#fff!important;font-weight:700;font-size:12px">📋 Скопировать список</span></button><button id="msh-deb-reload" title="Обновить данные с сервера" style="width:32px;height:32px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;font-size:15px">🔄</button></div></div><div id="msh-deb-warn" style="display:none;background:#fffbeb;border-bottom:1px solid #fde68a;padding:7px 18px;font-size:12px;color:#92400e;font-weight:600;flex-shrink:0"></div><div style="flex:1;overflow:auto"><table class="msh-deb-tbl"><thead><tr><th style="width:34px;text-align:center">№</th><th style="width:62px;text-align:center">Класс</th><th style="min-width:180px">ФИО ученика</th><th style="min-width:135px">Предмет</th><th style="width:74px;text-align:center">Ср. балл</th><th style="width:78px;text-align:center">Оценок</th><th style="min-width:120px">Текущие оценки</th><th>Статус / Причина</th></tr></thead><tbody id="msh-deb-tb"></tbody></table></div><div style="background:#fff;border-top:1px solid #e2e8f0;padding:8px 18px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;color:#64748b;flex-shrink:0"><div id="msh-deb-foot"></div><div id="msh-deb-cnt"></div></div></div>`;
 
         const $ = s => box.querySelector(s);
         const [pBar, pChips, pDates, fChips, clsSel, copyBtn, reloadBtn, warnEl, tbody, footEl, cntEl] =
@@ -563,26 +396,13 @@
             const showTag = isMixed && periodKey === 'current';
             cntEl.innerHTML = `Показано: <b>${list.length}</b> из ${res.debtors.length}`;
             if (!list.length) {
-                tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:40px;color:#15803d;background:#f0fdf4">
-                    <div style="font-size:34px;margin-bottom:6px">🎉</div>
-                    <div style="font-size:15px;font-weight:700">Отлично! Проблемных учеников не найдено.</div>
-                    <div style="font-size:12px;color:#64748b;margin-top:4px">Период: ${esc(res.summary)}</div>
-                </td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:40px;color:#15803d;background:#f0fdf4"><div style="font-size:34px;margin-bottom:6px">🎉</div><div style="font-size:15px;font-weight:700">Отлично! Проблемных учеников не найдено.</div><div style="font-size:12px;color:#64748b;margin-top:4px">Период: ${esc(res.summary)}</div></td></tr>`;
                 return;
             }
             tbody.innerHTML = list.map((st, i) => {
-                const c = getMarkStyle(st.avg);
+                const c = getMeshMarkColor(st.avg, activeRounding);
                 const tag = showTag ? ` <span style="font-size:10px;font-weight:700;background:#fff1f2;color:#be123c;border:1px solid #fecdd3;padding:1px 5px;border-radius:4px" title="${esc(st.pFull)}">${esc(st.pLabel)}</span>` : '';
-                return `<tr>
-                    <td style="text-align:center;color:#64748b;font-weight:600">${i + 1}</td>
-                    <td style="text-align:center"><span class="mshhlpr-badge" style="background:#ede9fe;color:#6d28d9;font-weight:800;font-size:12px;padding:2px 6px">${esc(st.className)}</span></td>
-                    <td style="font-weight:700">${esc(st.name)}</td>
-                    <td style="color:#475569;font-weight:600">${esc(st.subject)}${tag}</td>
-                    <td style="text-align:center"><span class="msh-deb-pill" style="background:${c.bg};color:${c.color};border:1px solid ${c.border}">${c.text}</span></td>
-                    <td style="text-align:center;font-weight:700;cursor:help;color:${st.isLow ? '#c2410c' : '#15803d'}" title="${esc(st.minHint)}">${st.marksCount} / ${st.minMarks}</td>
-                    <td style="font-family:'Segoe UI',monospace;color:#334155">${esc(st.marksStr)}</td>
-                    <td>${st.isTwo ? '<span class="mshhlpr-badge" style="background:#fee2e2;color:#b91c1c;font-weight:700;margin-right:4px">🚨 Выходит 2</span>' : ''}${st.isLow ? `<span class="mshhlpr-badge" style="background:#ffedd5;color:#c2410c;font-weight:700">⚠️ Мало оценок (${st.marksCount}/${st.minMarks})</span>` : ''}</td>
-                </tr>`;
+                return `<tr><td style="text-align:center;color:#64748b;font-weight:600">${i + 1}</td><td style="text-align:center"><span class="mshhlpr-badge" style="background:#ede9fe;color:#6d28d9;font-weight:800;font-size:12px;padding:2px 6px">${esc(st.className)}</span></td><td style="font-weight:700">${esc(st.name)}</td><td style="color:#475569;font-weight:600">${esc(st.subject)}${tag}</td><td style="text-align:center"><span class="msh-deb-pill" style="background:${c.bg};color:${c.color};border:1px solid ${c.border}">${c.text}</span></td><td style="text-align:center;font-weight:700;cursor:help;color:${st.isLow ? '#c2410c' : '#15803d'}" title="${esc(st.minHint)}">${st.marksCount} / ${st.minMarks}</td><td style="font-family:'Segoe UI',monospace;color:#334155">${esc(st.marksStr)}</td><td>${st.isTwo ? '<span class="mshhlpr-badge" style="background:#fee2e2;color:#b91c1c;font-weight:700;margin-right:4px">🚨 Выходит 2</span>' : ''}${st.isLow ? `<span class="mshhlpr-badge" style="background:#ffedd5;color:#c2410c;font-weight:700;margin-right:4px">⚠️ Мало оценок (${st.marksCount}/${st.minMarks})</span>` : ''}${st.pointsCount > 0 ? `<span class="mshhlpr-badge" style="background:#f3e8ff;color:#7e22ce;font-weight:700">🟣 Точек: ${st.pointsCount}</span>` : ''}</td></tr>`;
             }).join('');
         }
 

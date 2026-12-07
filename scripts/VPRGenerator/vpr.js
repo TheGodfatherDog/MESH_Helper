@@ -456,9 +456,16 @@
             return c.querySelector('.page');
         };
 
-        const headerHtml = (num, student, cls, short = false) => short
-            ? `<div class="variant-header-box" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div></div><div class="variant-barcode-wrap variant-barcode-main"></div></div>`
-            : `<div class="variant-header-box" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div><div class="variant-right"><span class="variant-student">${student}</span><span class="variant-class">Класс: ${cls}</span></div></div><div class="variant-barcode-wrap variant-barcode-main"></div><div class="variant-barcode-wrap variant-barcode-answers"><svg class="variant-barcode-svg" viewBox="0 0 10 8" preserveAspectRatio="none"></svg></div></div>`;
+        const headerHtml = (num, student, cls, short = false, includeBarcode = false) => {
+            if (!includeBarcode) {
+                return short
+                    ? `<div class="variant-header-box no-barcode" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div></div></div>`
+                    : `<div class="variant-header-box no-barcode" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div><div class="variant-right"><span class="variant-student">${student}</span><span class="variant-class">Класс: ${cls}</span></div></div></div>`;
+            }
+            return short
+                ? `<div class="variant-header-box" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div></div><div class="variant-barcode-wrap variant-barcode-main"></div></div>`
+                : `<div class="variant-header-box" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div><div class="variant-right"><span class="variant-student">${student}</span><span class="variant-class">Класс: ${cls}</span></div></div><div class="variant-barcode-wrap variant-barcode-main"></div><div class="variant-barcode-wrap variant-barcode-answers"><svg class="variant-barcode-svg" viewBox="0 0 10 8" preserveAspectRatio="none"></svg></div></div>`;
+        };
 
         const renderHeaderBarcode = (col, v, vIdx, pageNum, colW) => {
             const wrap = col.querySelector('.variant-barcode-main');
@@ -505,36 +512,22 @@
             }, colW || frontCol.clientWidth);
         };
 
-        const fitVariantHeader = (headerEl) => {
-            if (!headerEl) return;
-            const studentEl = headerEl.querySelector('.variant-student');
-            const leftEl = headerEl.querySelector('.variant-left');
-            const classEl = headerEl.querySelector('.variant-class');
+        const fitVariantHeader = headerEl => {
+            const studentEl = headerEl?.querySelector('.variant-student'), leftEl = headerEl?.querySelector('.variant-left'), classEl = headerEl?.querySelector('.variant-class');
             if (!studentEl || !leftEl || !classEl) return;
-
             studentEl.style.fontSize = '';
             const availW = headerEl.clientWidth - leftEl.offsetWidth - classEl.offsetWidth - 24;
             if (availW <= 30 || studentEl.offsetWidth <= availW) return;
-
             let scale = Math.max(0.45, Math.min(0.98, (availW / studentEl.offsetWidth) * 0.98));
-            studentEl.style.fontSize = `${scale.toFixed(3)}em`;
-
-            while (studentEl.offsetWidth > availW && scale > 0.45) {
-                scale -= 0.02;
-                studentEl.style.fontSize = `${scale.toFixed(3)}em`;
-            }
+            do { studentEl.style.fontSize = `${scale.toFixed(3)}em`; scale -= 0.02; } while (studentEl.offsetWidth > availW && scale >= 0.45);
         };
 
         const checkOverflows = () => {
-            let overflowCount = 0;
-            let maxExMm = 0;
-            let firstOverflowSheet = null;
-
+            let overflowCount = 0, maxExMm = 0, firstOverflowSheet = null;
             document.querySelectorAll('.page:not(.keys-card)').forEach(p => {
                 const badge = p.querySelector('.overflow-badge');
                 if (!badge) return;
-                let ex = 0;
-                p.querySelectorAll('.column-block').forEach(c => { ex = Math.max(ex, c.scrollHeight - c.clientHeight); });
+                const ex = Math.max(0, ...[...p.querySelectorAll('.column-block')].map(c => c.scrollHeight - c.clientHeight));
                 const isOver = ex > 2;
                 badge.style.display = isOver ? 'block' : 'none';
                 if (isOver) {
@@ -542,21 +535,17 @@
                     badge.innerText = `⚠️ Не влезает: +${mm} мм — уменьшите кегль или включите двустороннюю печать!`;
                     overflowCount++;
                     maxExMm = Math.max(maxExMm, mm);
-                    if (!firstOverflowSheet) firstOverflowSheet = p.closest('.sheet-container');
+                    firstOverflowSheet ||= p.closest('.sheet-container');
                 }
             });
-
             const topWarn = $('toolbarOverflowWarn');
             if (topWarn) {
+                topWarn.style.display = overflowCount > 0 ? 'inline-flex' : 'none';
                 if (overflowCount > 0) {
-                    topWarn.style.display = 'inline-flex';
                     topWarn.innerText = `⚠️ Не влезает (${overflowCount} л., до +${maxExMm} мм)`;
                     topWarn.title = 'Нажмите, чтобы перейти к проблемному листу';
                     topWarn.onclick = () => firstOverflowSheet?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                } else {
-                    topWarn.style.display = 'none';
-                    topWarn.onclick = null;
-                }
+                } else topWarn.onclick = null;
             }
         };
 
@@ -577,6 +566,7 @@
             const frag = document.createDocumentFragment();
 
             const isTwoCol = $('twoColumnsCheckbox').checked, isDuplex = $('duplexCheckbox').checked;
+            const includeBarcode = Boolean($('editorBarcodeToggle')?.checked);
             const step = isTwoCol ? 2 : 1, modeCls = isTwoCol ? 'two-columns-mode' : 'one-column-mode';
             let sheetNum = 1, cachedColW = 0, cachedPageH = 0;
 
@@ -594,9 +584,9 @@
                     if (!cachedColW) cachedColW = col.clientWidth;
                     const v = pair[s], vIdx = i + s;
                     if (!v) { overflows.push([]); continue; }
-                    col.innerHTML = headerHtml(vIdx + 1, v.student, DATA.className);
+                    col.innerHTML = headerHtml(vIdx + 1, v.student, DATA.className, false, includeBarcode);
                     fitVariantHeader(col.querySelector('.variant-header'));
-                    renderHeaderBarcode(col, v, vIdx, isDuplex ? 1 : 0, cachedColW);
+                    if (includeBarcode) renderHeaderBarcode(col, v, vIdx, isDuplex ? 1 : 0, cachedColW);
                     if (isDuplex) overflows.push(fillColumn(col, v.tasks, vIdx));
                     else col.insertAdjacentHTML('beforeend', v.tasks.map((t, idx) => renderTaskHtml(t, idx, vIdx)).join(''));
                 }
@@ -613,16 +603,18 @@
                         backCols[s] = col;
                         if (pair[s]) {
                             const vIdx = i + s;
-                            col.innerHTML = headerHtml(vIdx + 1, null, null, true);
-                            renderHeaderBarcode(col, pair[s], vIdx, 2, cachedColW);
+                            col.innerHTML = headerHtml(vIdx + 1, null, null, true, includeBarcode);
+                            if (includeBarcode) renderHeaderBarcode(col, pair[s], vIdx, 2, cachedColW);
                             col.insertAdjacentHTML('beforeend', overflows[s].map(x => renderTaskHtml(x.task, x.idx, vIdx)).join(''));
                         }
                     });
                 }
 
                 if (!cachedPageH) cachedPageH = front.clientHeight || 793.7;
-                for (let s = 0; s < step; s++) {
-                    if (pair[s]) renderAnswersBarcode(frontCols[s], backCols[s] || null, pair[s], i + s, cachedPageH, cachedColW);
+                if (includeBarcode) {
+                    for (let s = 0; s < step; s++) {
+                        if (pair[s]) renderAnswersBarcode(frontCols[s], backCols[s] || null, pair[s], i + s, cachedPageH, cachedColW);
+                    }
                 }
 
                 frag.appendChild(front.closest('.sheet-container'));
@@ -660,6 +652,13 @@
         };
 
         ['fontFamilySelect', 'fontSizeSelect', 'marginsSelect', 'twoColumnsCheckbox', 'duplexCheckbox'].forEach(id => $(id).addEventListener('change', rebuildPages));
+        $('editorBarcodeToggle')?.addEventListener('change', () => {
+            if (DATA) {
+                DATA.includeBarcode = $('editorBarcodeToggle').checked;
+                localStorage.setItem('msh_vpr_editor_data', JSON.stringify(DATA));
+            }
+            rebuildPages();
+        });
         $('zoomSelect').addEventListener('change', applyZoom);
         $('printBtn').addEventListener('click', () => window.print());
         $('viewportArea').addEventListener('input', () => {document.querySelectorAll('.variant-header').forEach(fitVariantHeader);checkOverflows();});
@@ -695,6 +694,7 @@
         if (raw) {
             DATA = JSON.parse(raw);
             document.title = `${DATA.className}_Варианты ВПР`;
+            if ($('editorBarcodeToggle')) $('editorBarcodeToggle').checked = Boolean(DATA.includeBarcode);
             rebuildPages();
         }
         return;
@@ -847,17 +847,14 @@
         if (!token) return null;
 
         const apiBase = (typeof window.getMeshApiBase === 'function') ? window.getMeshApiBase(host || 'authedu.mosreg.ru') : `https://${host || 'authedu.mosreg.ru'}`;
-        if (!profileId) {
-            try {
-                const r = await fetch(`${apiBase}/api/ej/acl/v1/sessions`, { method: 'POST', headers: meshHeaders(token, 'teacherweb', { isJsonPost: true }), body: JSON.stringify({ auth_token: token }) });
-                if (r.ok) {
-                    const d = await r.json();
-                    const t = d.profiles?.find(p => p.type === 'teacher' || p.profile_type === 'teacher') || d.profiles?.[0];
-                    if (t?.id) profileId = String(t.id);
-                }
-            } catch {}
+        if (!profileId && typeof window.getMeshSessionInfo === 'function') {
+            profileId = (await window.getMeshSessionInfo({ apiBase, token }))?.profileId || '';
         }
-        return profileId ? { token, profileId: String(profileId), aid: String(aid || '14'), apiBase } : null;
+        if (!profileId) return null;
+        const resolvedAid = (typeof window.resolveMeshAcademicYearId === 'function')
+            ? await window.resolveMeshAcademicYearId(aid, { apiBase, token, profileId })
+            : String(aid || '14');
+        return { token, profileId: String(profileId), aid: resolvedAid, apiBase };
     }
 
     async function meshApiGet(url, sub, auth, signal = null, timeoutMs = 8000) {
@@ -879,6 +876,7 @@
     async function loadMyClasses() {
         studentsAbortCtrl?.abort();
         myClassesMap.clear();
+        classStudentsCacheMem.clear();
         setMyClassesUiState({ loading: true, statusText: '⏳ Загрузка классов...', optionsHtml: '<option value="">⏳ Загрузка классов...</option>' });
 
         try {
@@ -892,23 +890,18 @@
             const groupIds = prof?.assigned_group_ids || [];
             if (!groupIds.length) return setMyClassesDisabled('— Классы не найдены —', 'ℹ️ Назначенные классы не найдены (используйте ручной ввод)');
 
-            let groupsData = await meshApiGet(`${auth.apiBase}/api/ej/plan/teacher/v1/groups?page=1&academic_year_id=${auth.aid}&group_ids=${groupIds.join(',')}&with_periods_schedule_id=true&per_page=300`, 'journalw', auth);
-            if (!Array.isArray(groupsData)) groupsData = groupsData?.groups || [];
-
-            groupsData.forEach(g => {
+            const rawGroups = await meshApiGet(`${auth.apiBase}/api/ej/plan/teacher/v1/groups?page=1&academic_year_id=${auth.aid}&group_ids=${groupIds.join(',')}&with_periods_schedule_id=true&per_page=300`, 'journalw', auth);
+            (Array.isArray(rawGroups) ? rawGroups : (rawGroups?.groups || [])).forEach(g => {
                 const raw = (g.short_name || g.name || '').trim();
-                const m = raw.match(/\b\d{1,2}[-_ ]?[А-Яа-яA-Za-z]?\d*\b/);
-                const cls = g.class_unit_name?.trim() || (m ? m[0].replace('_', '-').replace(/\s+/g, '') : (raw || `Группа_${g.id}`));
+                const cls = g.class_unit_name?.trim() || raw.match(/\b\d{1,2}[-_ ]?[А-Яа-яA-Za-z]?\d*\b/)?.[0].replace('_', '-').replace(/\s+/g, '') || raw || `Группа_${g.id}`;
                 if (!myClassesMap.has(cls)) myClassesMap.set(cls, new Set());
                 (g.student_ids || []).forEach(id => myClassesMap.get(cls).add(id));
             });
 
-            const sortedClasses = Array.from(myClassesMap.keys()).sort((a, b) => a.localeCompare(b, 'ru', { numeric: true }));
+            const sortedClasses = [...myClassesMap.keys()].sort((a, b) => a.localeCompare(b, 'ru', { numeric: true }));
             if (!sortedClasses.length) return setMyClassesDisabled('— Классы не найдены —', 'ℹ️ Классы не найдены (используйте ручной ввод)');
 
-            const opts = ['<option value="">— Выберите свой класс —</option>']
-                .concat(sortedClasses.map(cls => `<option value="${esc(cls)}">${esc(cls)} (${myClassesMap.get(cls).size} уч.)</option>`))
-                .join('');
+            const opts = ['<option value="">— Выберите свой класс —</option>', ...sortedClasses.map(c => `<option value="${esc(c)}">${esc(c)} (${myClassesMap.get(c).size} уч.)</option>`)].join('');
             setMyClassesUiState({ loading: false, selectDisabled: false, statusText: `✅ Доступно классов: ${sortedClasses.length}`, optionsHtml: opts });
         } catch (err) {
             setMyClassesDisabled('— Ошибка загрузки —', `⚠️ Не удалось загрузить классы: ${err.message}`, true);
@@ -937,32 +930,30 @@
         const auth = activeAuthCtx || await resolveAuthSession();
         if (!auth) throw new Error('NO_AUTH');
 
-        const names = new Array(ids.length);
-        let cursor = 0, done = 0, authExpired = false;
-
-        const worker = async () => {
-            while (cursor < ids.length && !signal?.aborted && !authExpired) {
-                const idx = cursor++;
-                const raw = await meshApiGet(
-                    `${auth.apiBase}/api/ej/core/teacher/v1/student_profiles/${ids[idx]}?with_user_info=true`,
-                    'teacherweb',
-                    auth,
-                    signal
-                );
-                if (raw?.__authError) { authExpired = true; return; }
-                names[idx] = formatStudentLastFirst(raw);
-                done++;
-                if (onProgress && !signal?.aborted) onProgress(done, ids.length);
+        const batchNames = [];
+        for (let i = 0; i < ids.length; i += 100) {
+            if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+            const chunk = ids.slice(i, i + 100);
+            const raw = await meshApiGet(
+                `${auth.apiBase}/api/ej/core/teacher/v1/student_profiles?ids=${chunk.join(',')}&academic_year_id=${auth.aid}&with_user_info=true&per_page=150`,
+                'teacherweb',
+                auth,
+                signal
+            );
+            if (raw?.__authError) throw new Error('AUTH_EXPIRED');
+            const list = Array.isArray(raw) ? raw : (raw?.student_profiles || raw?.data || []);
+            if (Array.isArray(list)) {
+                list.forEach(item => {
+                    const formatted = formatStudentLastFirst(item);
+                    if (formatted) batchNames.push(formatted);
+                });
             }
-        };
+            if (onProgress && !signal?.aborted) onProgress(Math.min(i + chunk.length, ids.length), ids.length);
+        }
 
-        await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        if (authExpired) throw new Error('AUTH_EXPIRED');
-
-        const uniqueSorted = Array.from(new Set(names.filter(Boolean)))
-            .sort((a, b) => a.localeCompare(b, 'ru'));
+        const uniqueSorted = Array.from(new Set(batchNames)).sort((a, b) => a.localeCompare(b, 'ru'));
         classStudentsCacheMem.set(cls, uniqueSorted);
+        console.log('[МЭШ][VPR][API] Ученики класса загружены одним пакетом:', { cls, count: uniqueSorted.length });
         return uniqueSorted;
     }
 
@@ -1080,7 +1071,8 @@
                     return { task: 'Ошибка генерации задания', answer: '—', _key: key };
                 })
             }));
-            localStorage.setItem('msh_vpr_editor_data', JSON.stringify({ className, dateStr, timeStr, variants }));
+            const includeBarcode = Boolean($('barcodeToggle')?.checked);
+            localStorage.setItem('msh_vpr_editor_data', JSON.stringify({ className, dateStr, timeStr, includeBarcode, variants }));
             window.open(chrome.runtime.getURL('scripts/VPRGenerator/vpr.html?mode=editor'), '_blank');
         } catch (err) {
             alert('Ошибка генерации: ' + err.message);

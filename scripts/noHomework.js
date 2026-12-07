@@ -1,140 +1,283 @@
 // scripts/noHomework.js
 
 window.initNoHomework = function () {
-    // 1. ЦЕНТРАЛИЗОВАННЫЕ СЕЛЕКТОРЫ
     const SEL = {
         controls: '#mshhlpr-schedule-controls',
         btnId: 'mesh-no-hw-btn',
         modalId: 'mshhlpr-no-hw-ui',
-        day: '.nkAfYFPTIKgFNq2L',
-        card: '.e6ESIWCvYHQH3lOg',
-        cardInner: '.m0Kra9tNIDzJFtd8',
-        group: '.cdISCvPwy4Q2oujR > span:first-child, .As5rq3Q894A706VT',
-        badge: '[data-test-id*="Home-badgeStatus"], [data-test-component*="Home-badgeStatus"]',
-        badgeErr: 'dDPk8Oap464er0y1', // Красный домик (нет ДЗ)
-        tglNoHw: 'button[data-test-id="LILessonInfoHomeworkOpenAbsencesCalendar"], button[data-test-component="LILessonInfoHomeworkOpenAbsencesCalendar"]',
-        btnSave: 'button[data-test-id="LIHomeworkAbsencesSave"], button[data-test-component="LIHomeworkAbsencesSave"]',
-        btnClose: 'span.sJToZQIgfecRD7tw.dILX7N_ZSccOqnJB.MejH1nphzM2KslHN.BsIFBxR8iN4s_i5t'
+        weekHeader: '.BGhWmbpXf3A9L1IQ span.BTBt1wRzNcfIB7cb'
     };
 
-    let isRunning = false, abortCtrl = { aborted: false };
+    const MONTHS_RU = {
+        янв: 1, фев: 2, мар: 3, апр: 4, ма: 5, июн: 6,
+        июл: 7, авг: 8, сен: 9, окт: 10, ноя: 11, дек: 12
+    };
+    const DAYS_RU = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+    let isRunning = false;
+    const abortCtrl = { aborted: false };
     const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const pad = n => String(n).padStart(2, '0');
+    const fmtIso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const isoToRu = iso => (iso && iso.length >= 10) ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : iso;
+    const getApiBase = () => (typeof getMeshApiBase === 'function' ? getMeshApiBase() : (window.getMeshApiBase?.() || location.origin));
 
-    // Одиночный клик с координатами центра
-    const click = el => {
-        if (!el) return;
-        el.scrollIntoView({ block: 'center', inline: 'center' });
-        const r = el.getBoundingClientRect();
-        const ev = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
-        ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(e => el.dispatchEvent(new MouseEvent(e, ev)));
-        el.click ? el.click() : el.dispatchEvent(new MouseEvent('click', ev));
-    };
-
-    // Ожидание элемента без выброса критических ошибок
-    const waitFor = async (fn, timeout = 4500) => {
-        const start = Date.now();
-        while (Date.now() - start < timeout) {
-            if (abortCtrl.aborted) return null;
-            const el = fn();
-            if (el && el.offsetParent !== null) return el;
-            await sleep(60);
+    function parseRuMonth(word) {
+        const w = String(word || '').toLowerCase().trim();
+        for (const [k, m] of Object.entries(MONTHS_RU)) {
+            if (w.startsWith(k)) return m;
         }
         return null;
-    };
+    }
 
-    // 2. СБОР УРОКОВ БЕЗ ДЗ (1 урок на класс в день)
-    function scanSchedule() {
-        const list = [], seen = new Set();
-        document.querySelectorAll(SEL.day).forEach((day, dIdx) => {
-            day.querySelectorAll(SEL.card).forEach(c => {
-                if (c.closest('div[style*="position: absolute"]')?.style.display === 'none') return;
-                const b = c.querySelector(SEL.badge);
-                if (!b || (!b.classList.contains(SEL.badgeErr) && !b.querySelector(`.${SEL.badgeErr}`))) return;
+    function getOpenWeekRange() {
+        let perfRange = null;
+        if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+            try {
+                const entries = performance.getEntriesByType('resource');
+                for (let i = entries.length - 1; i >= 0; i--) {
+                    const url = entries[i]?.name || '';
+                    if (!url.includes('schedule_items') || url.includes('class_unit_id=')) continue;
+                    const mFrom = url.match(/[?&]from=(\d{4}-\d{2}-\d{2})/);
+                    const mTo = url.match(/[?&]to=(\d{4}-\d{2}-\d{2})/);
+                    if (mFrom && mTo && mFrom[1] < mTo[1]) {
+                        const d1 = new Date(`${mFrom[1]}T12:00:00`);
+                        const d2 = new Date(`${mTo[1]}T12:00:00`);
+                        const diffDays = Math.round((d2 - d1) / 86400000);
+                        if (diffDays >= 4 && diffDays <= 8) {
+                            perfRange = { from: mFrom[1], to: mTo[1], source: 'performance_network' };
+                            break;
+                        }
+                    }
+                }
+            } catch (e) {}
+        }
 
-                const name = c.querySelector(SEL.group)?.textContent.trim() || 'Урок';
-                const key = `${dIdx}_${name}`;
+        const refDate = perfRange ? new Date(`${perfRange.from}T12:00:00`) : new Date();
+        const refYear = refDate.getFullYear(), refMonth = refDate.getMonth() + 1;
+        const fixYear = (y, m) => (refMonth === 12 && m === 1) ? y + 1 : ((refMonth === 1 && m === 12) ? y - 1 : y);
+        const weekFromDate = d => {
+            const mon = new Date(d);
+            mon.setHours(12, 0, 0, 0);
+            mon.setDate(mon.getDate() - ((mon.getDay() || 7) - 1));
+            const sun = new Date(mon);
+            sun.setDate(mon.getDate() + 6);
+            return { from: fmtIso(mon), to: fmtIso(sun), source: 'dom_header' };
+        };
+
+        const headerText = (document.querySelector(SEL.weekHeader)?.textContent || document.querySelector('.BGhWmbpXf3A9L1IQ')?.textContent || '').trim();
+        if (headerText) {
+            const fullNums = [...headerText.matchAll(/(\d{2})\.(\d{2})\.(\d{4})/g)];
+            if (fullNums.length >= 2) {
+                return weekFromDate(new Date(+fullNums[0][3], +fullNums[0][2] - 1, +fullNums[0][1], 12));
+            }
+            const year = Number(headerText.match(/\b(20\d{2})\b/)?.[1] || refYear);
+            const mSame = headerText.match(/(\d{1,2})\s*[–\-—]\s*(\d{1,2})\s+([а-яё]+)\.?/i);
+            const m = mSame ? parseRuMonth(mSame[3]) : null;
+            if (m) return weekFromDate(new Date(fixYear(year, m), m - 1, +mSame[1], 12));
+            const mDiff = headerText.match(/(\d{1,2})\s+([а-яё]+)\.?\s*[–\-—]\s*(\d{1,2})\s+([а-яё]+)\.?/i);
+            const m1 = mDiff ? parseRuMonth(mDiff[2]) : null, m2 = mDiff ? parseRuMonth(mDiff[4]) : null;
+            if (m1 && m2) return weekFromDate(new Date(m1 > m2 ? year - 1 : year, m1 - 1, +mDiff[1], 12));
+        }
+
+        for (const hdr of document.querySelectorAll('.BGhWmbpXf3A9L1IQ .QN6g3q4k70_f36be')) {
+            const txt = (hdr.querySelector('span.BTBt1wRzNcfIB7cb')?.textContent || hdr.textContent || '').trim();
+            const mDot = txt.match(/(\d{1,2})\.(\d{2})(?:\.(\d{4}))?/);
+            if (mDot) return weekFromDate(new Date(mDot[3] ? +mDot[3] : fixYear(refYear, +mDot[2]), +mDot[2] - 1, +mDot[1], 12));
+            const mWord = txt.match(/(\d{1,2})\s+([а-яё]+)\.?/i), mon = mWord ? parseRuMonth(mWord[2]) : null;
+            if (mon) return weekFromDate(new Date(fixYear(refYear, mon), mon - 1, +mWord[1], 12));
+        }
+
+        if (perfRange) return perfRange;
+        return { ...weekFromDate(new Date()), source: 'fallback_current_week' };
+    }
+
+    function isLessonPast(item, dateIso) {
+        if (item?.iso_date_time) {
+            const ts = new Date(item.iso_date_time).getTime();
+            if (!Number.isNaN(ts)) return ts < Date.now();
+        }
+        if (dateIso) {
+            const todayIso = fmtIso(new Date());
+            if (dateIso < todayIso) return true;
+            if (dateIso > todayIso) return false;
+            if (Array.isArray(item?.time) && item.time.length >= 2) {
+                const now = new Date();
+                const nowMins = now.getHours() * 60 + now.getMinutes();
+                const startMins = Number(item.time[0]) * 60 + Number(item.time[1]);
+                return startMins < nowMins;
+            }
+        }
+        return false;
+    }
+
+    async function postHomeworkAbsence(item, { apiBase, makeHeaders }) {
+        const ruDate = isoToRu(item.date);
+        try {
+            const res = await fetch(`${apiBase}/api/ej/core/teacher/v1/homework_absences`, {
+                method: 'POST',
+                headers: makeHeaders('teacherweb', true),
+                body: JSON.stringify({ comment: '', group_id: Number(item.group_id), date: ruDate })
+            });
+            const text = await res.text();
+            if (!res.ok) {
+                console.log(`[МЭШ][noHomework][API] Ошибка POST homework_absences (HTTP ${res.status}): ${text || '(пустое тело ответа)'}`);
+            }
+            return { ok: res.ok, status: res.status, date: ruDate, text };
+        } catch (err) {
+            const msg = err?.message || String(err);
+            console.log(`[МЭШ][noHomework][API] Сбой POST homework_absences: ${msg}`);
+            return { ok: false, status: 0, date: ruDate, text: msg };
+        }
+    }
+
+    async function runProcess(mode) {
+        isRunning = true;
+        abortCtrl.aborted = false;
+        let ui = null;
+
+        try {
+            const apiBase = getApiBase();
+            const auth = typeof getMeshAuthSession === 'function' ? await getMeshAuthSession() : null;
+            if (!auth?.token) {
+                alert('Сессионный токен не найден. Обновите страницу и повторите попытку.');
+                return;
+            }
+
+            let profileId = auth.profileId || '';
+            if (!profileId && typeof getMeshSessionInfo === 'function') {
+                const info = await getMeshSessionInfo({ apiBase, token: auth.token });
+                profileId = info?.profileId || '';
+            }
+            const aid = typeof resolveMeshAcademicYearId === 'function'
+                ? await resolveMeshAcademicYearId(auth.aid, { apiBase, token: auth.token, profileId })
+                : String(auth.aid || '14');
+
+            const { from, to, source } = getOpenWeekRange();
+            console.log('[МЭШ][noHomework][API] Определена открытая неделя на странице:', { from, to, source });
+            const makeHeaders = (sub = 'teacherweb', isPost = false) => ({
+                authorization: `Bearer ${auth.token}`,
+                ...(profileId ? { 'profile-id': String(profileId) } : {}),
+                aid: String(aid),
+                'x-mes-subsystem': sub,
+                'x-mes-hostid': '9',
+                'x-mes-roleid': '9',
+                accept: 'application/json',
+                ...(isPost ? { 'content-type': 'application/json' } : {})
+            });
+
+            const schUrl = `${apiBase}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${aid}&teacher_id=${profileId}&from=${from}&to=${to}&without_canceled_lesson=true&with_group_class_subject_info=true&per_page=400`;
+            let schRes = await fetch(schUrl, { headers: makeHeaders('teacherweb') });
+            if (!schRes.ok) schRes = await fetch(schUrl, { headers: makeHeaders('journalw') });
+            if (!schRes.ok) throw new Error(`Ошибка загрузки расписания: HTTP ${schRes.status}`);
+
+            const schJson = await schRes.json();
+            const rawItems = Array.isArray(schJson) ? schJson : (schJson?.schedule_items || schJson?.data || []);
+            const items = rawItems.filter(i => i && !i.cancelled && !i.is_canceled && !i.deleted_at);
+            const lessonIds = items.map(i => i.id).filter(Boolean);
+
+            if (!lessonIds.length) {
+                alert('На выбранной неделе уроки не найдены.');
+                return;
+            }
+
+            const presenceData = [];
+            for (let i = 0; i < lessonIds.length; i += 150) {
+                const chunk = lessonIds.slice(i, i + 150);
+                const pRes = await fetch(`${apiBase}/api/ej/core/teacher/v1/homework_presence?lesson_schedule_item_ids=${chunk.join(',')}`, {
+                    headers: makeHeaders('teacherweb')
+                });
+                if (!pRes.ok) throw new Error(`Ошибка проверки статусов ДЗ: HTTP ${pRes.status}`);
+                const pJson = await pRes.json();
+                const list = Array.isArray(pJson) ? pJson : (pJson?.data || []);
+                presenceData.push(...list);
+            }
+
+            const presenceMap = new Map();
+            presenceData.forEach(p => presenceMap.set(Number(p.lesson_schedule_item_id), p));
+
+            const seen = new Set();
+            const targetsToPost = [];
+
+            items.forEach(item => {
+                const info = presenceMap.get(Number(item.id));
+                if (!info || info.is_homework_exist || info.is_homework_absences) return;
+
+                const date = normMeshIsoDate(item?.iso_date_time || item?.date || item?.iso_date);
+                if (!date || !item.group_id) return;
+
+                if (mode === 'past' && !(info.is_end_prev_lesson === true || isLessonPast(item, date))) return;
+
+                const key = `${item.group_id}_${date}`;
                 if (seen.has(key)) return;
                 seen.add(key);
 
-                list.push({ card: c, name, day: ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][dIdx] || `${dIdx + 1} дн.` });
+                const dObj = new Date(`${date}T12:00:00`);
+                const dayName = DAYS_RU[(dObj.getDay() || 7) - 1] || date;
+                targetsToPost.push({
+                    group_id: Number(item.group_id),
+                    date,
+                    group_name: item.group_name || item.group?.name || item.class_unit_name || `Группа ${item.group_id}`,
+                    dayName
+                });
             });
-        });
-        return list;
-    }
 
-    // 3. ОБРАБОТКА ОДНОГО УРОКА
-    async function processLesson(item) {
-        // Шаг 1: клик по карточке урока
-        click(item.card.querySelector(SEL.cardInner) || item.card);
-        await sleep(350);
+            console.log('[МЭШ][noHomework][API] Анализ недели:', {
+                mode,
+                from,
+                to,
+                totalLessons: items.length,
+                presenceData,
+                targetsToPost
+            });
 
-        // Шаг 2: кнопка "К уроку"
-        const toLesson = await waitFor(() => Array.from(document.querySelectorAll('button')).reverse().find(b => b.textContent.includes('К уроку') && b.offsetParent !== null));
-        if (!toLesson) return false;
-        click(toLesson);
-        await sleep(850);
+            if (!targetsToPost.length) {
+                alert(mode === 'past'
+                    ? 'На этой неделе нет прошедших уроков без домашнего задания!'
+                    : 'На этой неделе нет уроков, которым нужно выставить «Без ДЗ»!');
+                return;
+            }
 
-        // Шаг 3: переключатель "Без ДЗ"
-        const tgl = await waitFor(() => document.querySelector(SEL.tglNoHw) || Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Без домашнего задания') && b.offsetParent !== null));
-        if (!tgl) return false;
-        click(tgl);
-        await sleep(500);
-
-        // Шаг 4: кнопка "Сохранить"
-        const save = await waitFor(() => document.querySelector(SEL.btnSave) || Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Сохранить' && b.offsetParent !== null));
-        if (!save) return false;
-        click(save);
-        await sleep(650);
-
-        // Шаг 5: кнопка "Закрыть"
-        const close = document.querySelector(SEL.btnClose) || Array.from(document.querySelectorAll('span, button')).find(e => e.textContent.trim() === 'Закрыть' && e.offsetParent !== null);
-        if (close) click(close);
-        await sleep(300);
-
-        return true;
-    }
-
-    // 4. ГЛАВНЫЙ ЦИКЛ
-    async function runProcess() {
-        try {
-            const queue = scanSchedule();
-            if (!queue.length) return alert('На этой неделе нет уроков без домашнего задания!');
-
-            isRunning = true;
-            abortCtrl.aborted = false;
-
-            const ui = createUI(queue.length);
+            ui = createUI(targetsToPost.length);
             let success = 0;
 
-            for (let i = 0; i < queue.length; i++) {
-                if (abortCtrl.aborted) { ui.done('Остановлено', false); break; }
-                const cur = queue[i];
-                ui.update(i, queue.length, `${cur.name} (${cur.day})`);
-
-                const ok = await processLesson(cur);
-                if (ok) {
-                    success++;
-                    ui.log(cur.name, cur.day, true);
-                } else {
-                    ui.log(cur.name, cur.day, false);
-                    const close = document.querySelector(SEL.btnClose);
-                    if (close) click(close);
-                    await sleep(400);
+            for (let i = 0; i < targetsToPost.length; i++) {
+                if (abortCtrl.aborted) {
+                    ui.done('Остановлено', false);
+                    break;
                 }
+                const cur = targetsToPost[i];
+                ui.update(i, targetsToPost.length, `${cur.group_name} (${cur.dayName})`);
+
+                const res = await postHomeworkAbsence(cur, { apiBase, makeHeaders });
+
+                console.log('[МЭШ][noHomework][API] Выставлено "Без ДЗ":', {
+                    group_id: cur.group_id,
+                    date: res.date,
+                    group_name: cur.group_name,
+                    ok: res.ok,
+                    status: res.status
+                });
+
+                if (res.ok) success++;
+                ui.log(cur.group_name, cur.dayName, res.ok);
+
+                if (i < targetsToPost.length - 1) await sleep(100);
             }
 
             if (!abortCtrl.aborted) {
-                ui.update(queue.length, queue.length, 'Готово!');
-                ui.done(`🎉 Готово: ${success} из ${queue.length}. Обновите страницу.`);
+                ui.update(targetsToPost.length, targetsToPost.length, 'Готово!');
+                ui.done(`🎉 Готово: ${success} из ${targetsToPost.length}. Обновите страницу.`);
             }
         } catch (e) {
-            console.warn('[МЭШ][noHomework] Сбой:', e);
+            console.log('[МЭШ][noHomework][API] Ошибка выполнения:', { error: e?.message || String(e) });
+            if (ui) ui.done(`Ошибка: ${e?.message || e}`, false);
+            else alert(`Ошибка: ${e?.message || e}`);
         } finally {
             isRunning = false;
         }
     }
 
-    // 5. КОМПАКТНЫЙ ИНТЕРФЕЙС ПРОГРЕССА
     function createUI(total) {
         document.getElementById(SEL.modalId)?.remove();
         const box = document.createElement('div');
@@ -181,23 +324,23 @@ window.initNoHomework = function () {
         };
     }
 
-    // 6. ПОДТВЕРЖДЕНИЕ И ВНЕДРЕНИЕ КНОПКИ
     function showConfirmModal() {
         document.querySelectorAll('.mshhlpr-modal-overlay').forEach(el => el.remove());
         const ov = document.createElement('div');
         ov.className = 'mshhlpr-modal-overlay';
         ov.innerHTML = `
-            <div class="mshhlpr-modal-content" style="width: 360px; text-align: center;">
+            <div class="mshhlpr-modal-content" style="width: 410px; text-align: center;">
                 <div class="mshhlpr-modal-header" style="background: linear-gradient(135deg, #e74c3c, #c62828) !important;">
                     <span>⚠️ Выставить «Нет ДЗ»?</span>
                     <button class="mshhlpr-modal-close">&times;</button>
                 </div>
-                <div class="mshhlpr-modal-body" style="padding: 16px; font-size: 13px; color: #333;">
-                    Выставить статус «Без ДЗ» всем прошедшим урокам текущей недели без домашнего задания?
+                <div class="mshhlpr-modal-body" style="padding: 16px; font-size: 13.5px; color: #333;">
+                    Каким урокам выставить «без ДЗ»?
                 </div>
-                <div class="mshhlpr-modal-footer" style="justify-content: flex-end; gap: 8px;">
+                <div class="mshhlpr-modal-footer" style="justify-content: flex-end; gap: 8px; flex-wrap: wrap;">
                     <button id="msh-nhw-c" class="mshhlpr-action-btn-secondary">Отмена</button>
-                    <button id="msh-nhw-o" class="mshhlpr-btn mshhlpr-btn-danger">Да, выставить</button>
+                    <button id="msh-nhw-all" class="mshhlpr-btn" style="background:#f59e0b!important;color:#fff!important;border:none!important;">Всем</button>
+                    <button id="msh-nhw-past" class="mshhlpr-btn mshhlpr-btn-danger">Только прошедшим</button>
                 </div>
             </div>`;
         document.body.appendChild(ov);
@@ -206,7 +349,8 @@ window.initNoHomework = function () {
         ov.querySelector('.mshhlpr-modal-close').onclick = close;
         ov.querySelector('#msh-nhw-c').onclick = close;
         ov.onclick = e => e.target === ov && close();
-        ov.querySelector('#msh-nhw-o').onclick = () => { close(); runProcess().catch(() => {}); };
+        ov.querySelector('#msh-nhw-past').onclick = () => { close(); runProcess('past').catch(() => {}); };
+        ov.querySelector('#msh-nhw-all').onclick = () => { close(); runProcess('all').catch(() => {}); };
     }
 
     function injectButton() {
