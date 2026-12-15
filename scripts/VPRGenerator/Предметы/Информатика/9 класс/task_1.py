@@ -10,7 +10,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 1,
     "title": "Информационный объём текста и кодировки (вычёркивание слов, статьи)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["list_del", "dup_or_verse", "article_kb", "direct_bytes"]
 }
 
 # =============================================================================
@@ -555,20 +556,20 @@ def generate_direct_sentence_bytes():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    archetype = random.choices(
+    chosen = archetype if archetype is not None else (random.choices(
         ["list_del", "dup_or_verse", "article_kb", "direct_bytes"],
         weights=[0.60, 0.20, 0.10, 0.10],
         k=1
-    )[0]
+    )[0])
 
-    if archetype == "list_del":
+    if chosen == "list_del":
         prompt, answer = generate_list_deletion()
-    elif archetype == "dup_or_verse":
+    elif chosen == "dup_or_verse":
         prompt, answer = generate_duplication_or_verse()
-    elif archetype == "article_kb":
+    elif chosen == "article_kb":
         prompt, answer = generate_article_volume()
     else:
         prompt, answer = generate_direct_sentence_bytes()

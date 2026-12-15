@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 7,
     "title": "Информационный объём носителей и количество файлов",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["pow2_mb", "arbitrary_mb", "gb"]
 }
 
 # =============================================================================
@@ -54,7 +55,7 @@ PHRASINGS = [
 # ГЕНЕРАЦИЯ ЗАДАЧИ
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     while True:
@@ -67,11 +68,11 @@ def generate():
         # 1. Мбайты (степени двойки, деление нацело) ~ 50%
         # 2. Мбайты (деление с остатком) ~ 35%
         # 3. Гбайты ~ 15%
-        size_category = random.choices(
+        size_category = archetype if archetype is not None else (random.choices(
             ["pow2_mb", "arbitrary_mb", "gb"],
             weights=[0.50, 0.35, 0.15],
             k=1
-        )[0]
+        )[0])
 
         if size_category == "gb":
             file_gb = random.choice(FILES_GB)

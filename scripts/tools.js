@@ -35,7 +35,7 @@
             btn.id = 'mshhlpr-tool-qr-btn'; btn.className = 'mshhlpr-tool-btn'; btn.title = 'Открыть генератор QR-кода';
             btn.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M9 14v1m5-6h1m-6 0h1v1H9zm10 0v1M9 19h1m4 0h5v-5h-5v5z"/></svg><span>Генератор<br>QR-кодов</span>`;
             btn.onclick = () => {
-                if (!window.QRious) return alert('Ошибка: Библиотека QRious не найдена!');
+                if (!window.QRious) return meshToast('Ошибка: Библиотека QRious не найдена!', 'error');
                 
                 document.querySelectorAll('.mshhlpr-modal-overlay').forEach(e => e.remove());
                 const ov = document.createElement('div'); ov.className = 'mshhlpr-modal-overlay';
@@ -56,7 +56,7 @@
 
                 lbl.oninput = () => { prev.textContent = lbl.value.trim(); prev.classList.toggle('mshhlpr-hidden', !lbl.value.trim()); };
                 inp.oninput = () => update(inp.value);
-                $('#qr-paste').onclick = async () => { try { const t = await navigator.clipboard.readText(); inp.value = t; update(t); } catch(e) { alert('Вставьте вручную (Ctrl+V)'); } };
+                $('#qr-paste').onclick = async () => { try { const t = await navigator.clipboard.readText(); inp.value = t; update(t); } catch(e) { meshToast('Вставьте вручную (Ctrl+V)', 'info'); } };
                 navigator.clipboard.readText().then(t => { if (t.trim()) { inp.value = t; update(t); } }).catch(()=>{});
 
                 const html = (img, t) => `<html><head><title>${t}</title><style>@page{size:auto;margin:0}body{margin:0;display:flex;justify-content:center;align-items:center;height:100vh;background:#fff}img{width:100vw;height:100vh;object-fit:contain}</style></head><body><img src="${img}" onload="window.focus();${t==='Печать'?'window.print()':''}"></body></html>`;
@@ -344,8 +344,18 @@
                 } catch { return false; }
             };
 
-            const fetchProfile = (token, pid) => {
-                if (!token) return;
+            const getJwtSub = t => {
+                try {
+                    const b64 = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+                    const p = JSON.parse(atob(b64.padEnd(b64.length + (4 - b64.length % 4) % 4, '=')));
+                    return String(p.sub || '');
+                } catch { return ''; }
+            };
+
+            let inFlightKey = '';
+
+            const fetchProfile = (token, pid, authKey) => {
+                if (!token) { inFlightKey = ''; return; }
                 const cleanToken = token.replace(/^Bearer\s+/i, '').trim();
                 const apiBase = (typeof getMeshApiBase === "function" ? getMeshApiBase() : window.location.origin);
                 const proj = (typeof getCurrentProject === "function") ? getCurrentProject() : null;
@@ -369,6 +379,7 @@
                         try {
                             sessionStorage.setItem('msh_active_teacher', name);
                             sessionStorage.setItem('msh_identity_resolved', 'true');
+                            if (authKey) sessionStorage.setItem('msh_identity_key', authKey);
                         } catch (e) {}
                         window.__msh_active_teacher = name;
 
@@ -382,21 +393,30 @@
                                 zipScheduleEnabled: p[name].zipScheduleEnabled
                             };
                             if (projId) toSave[`activeTeacher_${projId}`] = name;
+                            if (typeof getMeshTabId === 'function') toSave[`activeTeacher_tab_${getMeshTabId()}`] = name;
                             chrome.storage.local.set(toSave);
                         });
                     }
-                }).catch(()=>{});
+                }).catch(()=>{}).finally(() => {
+                    if (inFlightKey === authKey) inFlightKey = '';
+                });
             };
 
             const tryResolveTeacher = async () => {
-                const resolved = (typeof sessionStorage !== 'undefined') && sessionStorage.getItem('msh_identity_resolved');
-                if (resolved && sessionStorage.getItem('msh_active_teacher')) {
-                    window.__msh_active_teacher = sessionStorage.getItem('msh_active_teacher');
-                    return;
-                }
                 const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
                 if (auth && auth.token && isValid(auth.token)) {
-                    fetchProfile(auth.token, auth.profileId);
+                    const authKey = String(auth.profileId || '') || getJwtSub(auth.token) || '';
+                    const resolved = (typeof sessionStorage !== 'undefined') && sessionStorage.getItem('msh_identity_resolved') === 'true';
+                    const cachedName = (typeof sessionStorage !== 'undefined') ? sessionStorage.getItem('msh_active_teacher') : '';
+                    const cachedKey = (typeof sessionStorage !== 'undefined') ? sessionStorage.getItem('msh_identity_key') : '';
+                    if (resolved && cachedName && authKey && cachedKey === authKey) {
+                        window.__msh_active_teacher = cachedName;
+                        return;
+                    }
+                    if (inFlightKey === authKey) return;
+                    inFlightKey = authKey;
+                    try { sessionStorage.removeItem('msh_identity_resolved'); } catch (e) {}
+                    fetchProfile(auth.token, auth.profileId, authKey);
                 }
             };
 
@@ -404,10 +424,7 @@
 
             chrome.storage.onChanged.addListener((c, a) => {
                 if (a === 'session') {
-                    const resolved = (typeof sessionStorage !== 'undefined') && sessionStorage.getItem('msh_identity_resolved');
-                    if (!resolved) {
-                        tryResolveTeacher();
-                    }
+                    tryResolveTeacher();
                 }
             });
         };

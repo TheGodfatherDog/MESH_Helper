@@ -10,7 +10,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 2,
     "title": "Сравнение чисел в различных системах счисления",
-    "has_variants": True
+    "has_variants": True,
+    "archetypes": ["interval_choice", "sort_three", "min_max", "count_between"]
 }
 
 # =============================================================================
@@ -220,20 +221,20 @@ def generate_count_between():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    archetype = random.choices(
+    chosen = archetype if archetype is not None else (random.choices(
         ["interval_choice", "sort_three", "min_max", "count_between"],
         weights=[0.55, 0.20, 0.13, 0.12],
         k=1
-    )[0]
+    )[0])
 
-    if archetype == "interval_choice":
+    if chosen == "interval_choice":
         prompt, variants, answer = generate_interval_choice()
-    elif archetype == "sort_three":
+    elif chosen == "sort_three":
         prompt, variants, answer = generate_sort_three()
-    elif archetype == "min_max":
+    elif chosen == "min_max":
         prompt, variants, answer = generate_min_max()
     else:
         prompt, variants, answer = generate_count_between()

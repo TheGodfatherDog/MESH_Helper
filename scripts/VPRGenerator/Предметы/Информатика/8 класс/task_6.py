@@ -201,12 +201,13 @@ TEMPLATES = [
         ]
     }
 ]
+META["archetypes"] = list(range(len(TEMPLATES)))
 
 # =============================================================================
 # ГЕНЕРАЦИЯ ЗАДАНИЯ
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     # Выбираем переменные: A и B (85%) или X и Y (15%)
@@ -215,7 +216,7 @@ def generate():
     else:
         var_a, var_b = "X", "Y"
 
-    tmpl = random.choice(TEMPLATES)
+    tmpl = TEMPLATES[archetype] if archetype is not None else random.choice(TEMPLATES)
     expr_str = tmpl["expr"].format(A=var_a, B=var_b)
     step_count = len(tmpl["steps"])
 

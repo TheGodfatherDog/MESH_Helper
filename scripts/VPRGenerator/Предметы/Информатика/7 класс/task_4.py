@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 4,
     "title": "Адресация в сети Интернет (составление URL)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["standard_url", "relocated_url"]
 }
 
 PROTOCOLS = ["http", "https", "ftp"]
@@ -147,11 +148,11 @@ def generate_relocated_url():
 
     return task_prompt, answer_digits
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     while True:
-        chosen_generator = random.choice([generate_standard_url, generate_relocated_url])
+        chosen_generator = (generate_standard_url if archetype == "standard_url" else generate_relocated_url if archetype == "relocated_url" else random.choice([generate_standard_url, generate_relocated_url]))
         result = chosen_generator()
 
         if result is None:

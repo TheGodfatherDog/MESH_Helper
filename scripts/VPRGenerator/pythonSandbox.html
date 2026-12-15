@@ -35,10 +35,10 @@
             const queue = [];
             let isReady = false;
 
-            const execItem = ({ reqId, code, arg, count, source }) => {
+            const execItem = ({ reqId, code, arg, count, perVariant, source }) => {
                 try {
                     const res = count > 1
-                        ? JSON.parse(window.__runPythonTaskBatch(code, arg, count))
+                        ? JSON.parse(window.__runPythonTaskBatch(code, arg, count, perVariant || 1))
                         : JSON.parse(window.__runPythonTask(code, arg));
                     source.postMessage({ type: 'PY_RESULT', reqId, ...res }, '*');
                 } catch (err) {
@@ -53,7 +53,7 @@
                     return;
                 }
                 if (e.data.type === 'PY_EXEC' || e.data.type === 'PY_EXEC_BATCH') {
-                    const item = { reqId: e.data.reqId, code: e.data.code, arg: e.data.arg, count: e.data.count || 1, source: e.source };
+                    const item = { reqId: e.data.reqId, code: e.data.code, arg: e.data.arg, count: e.data.count || 1, perVariant: e.data.perVariant || 1, source: e.source };
                     isReady ? execItem(item) : queue.push(item);
                 }
             });
@@ -130,25 +130,55 @@ def run_task_code(py_code, arg_flag):
     finally:
         sys.stdout, sys.argv = old_out, old_argv
 
-def run_task_batch(py_code, arg_flag, count):
+def run_task_batch(py_code, arg_flag, count, per_variant=1):
     items = []
     ns = None
     gen_fn = None
+    archetypes = None
+    per_var = max(1, int(per_variant or 1))
     try:
         if arg_flag == "--generate":
             ns = _get_module_ns(py_code)
             if callable(ns.get("generate")):
                 gen_fn = ns["generate"]
+                raw_arch = (ns.get("META") or {}).get("archetypes")
+                if isinstance(raw_arch, (list, tuple)) and len(raw_arch) > 0:
+                    archetypes = list(raw_arch)
     except Exception:
         gen_fn = None
 
     code_obj = None if gen_fn else _get_code_obj(py_code)
-    for _ in range(int(count)):
+    seen_tasks = set()
+    student_plan = None
+    max_attempts = 6 if per_var > 1 else 3
+
+    for i in range(int(count)):
+        slot = i % per_var
+        if slot == 0:
+            seen_tasks = set()
+            if per_var > 1 and archetypes:
+                k = len(archetypes)
+                if per_var < k:
+                    student_plan = random.sample(archetypes, per_var)
+                else:
+                    rem = per_var % k
+                    student_plan = archetypes * (per_var // k) + (random.sample(archetypes, rem) if rem else [])
+            else:
+                student_plan = None
+        target_arch = student_plan[slot] if student_plan else None
+
         item = None
-        for _attempt in range(3):
+        fallback_item = None
+        for _attempt in range(max_attempts):
             try:
                 if gen_fn:
-                    parsed = gen_fn()
+                    if target_arch is not None:
+                        try:
+                            parsed = gen_fn(target_arch)
+                        except TypeError:
+                            parsed = gen_fn()
+                    else:
+                        parsed = gen_fn()
                 else:
                     buf, old_out, old_argv = _Buffer(), sys.stdout, list(sys.argv)
                     try:
@@ -158,10 +188,15 @@ def run_task_batch(py_code, arg_flag, count):
                     finally:
                         sys.stdout, sys.argv = old_out, old_argv
                 if parsed and parsed.get("task"):
-                    item = parsed
-                    break
+                    fallback_item = parsed
+                    if per_var == 1 or parsed["task"] not in seen_tasks:
+                        seen_tasks.add(parsed["task"])
+                        item = parsed
+                        break
             except Exception:
                 pass
+        if item is None:
+            item = fallback_item
         items.append(item)
     return json.dumps({"ok": True, "items": items}, ensure_ascii=False)
 

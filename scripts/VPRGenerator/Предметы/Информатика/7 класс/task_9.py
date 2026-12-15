@@ -10,7 +10,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 9,
     "title": "Скорость передачи данных и пропускная способность канала",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["basic", "delta_time", "same_time", "proportions", "same_file"]
 }
 
 # =============================================================================
@@ -266,22 +267,22 @@ def generate_archetype_same_file():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    archetype = random.choices(
+    chosen = archetype if archetype is not None else (random.choices(
         ["basic", "delta_time", "same_time", "proportions", "same_file"],
         weights=[0.40, 0.25, 0.12, 0.12, 0.11],
         k=1
-    )[0]
+    )[0])
 
-    if archetype == "basic":
+    if chosen == "basic":
         prompt, answer = generate_archetype_basic()
-    elif archetype == "delta_time":
+    elif chosen == "delta_time":
         prompt, answer = generate_archetype_delta_time()
-    elif archetype == "same_time":
+    elif chosen == "same_time":
         prompt, answer = generate_archetype_same_time()
-    elif archetype == "proportions":
+    elif chosen == "proportions":
         prompt, answer = generate_archetype_proportions()
     else:
         prompt, answer = generate_archetype_same_file()

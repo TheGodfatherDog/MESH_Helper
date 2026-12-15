@@ -427,7 +427,7 @@ window.initSelfAnalysis = function () {
             </style></head><body><div class="header">${bodyHtml}<div class="print-note" style="font-size:12px;color:#555;margin-top:25px;">ℹ️ В окне печати выберите <b>«Сохранить как PDF»</b>.</div></body></html>`;
             const win = window.open('', '_blank');
             if (win) { win.document.write(html); win.document.close(); }
-            else alert('Разрешите всплывающие окна для портала МЭШ.');
+            else meshToast('Разрешите всплывающие окна для портала МЭШ.', 'warning');
         } else {
             const docSource = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'><head><title>Самоанализ</title><style>
                 @page Section1 { size: 841.9pt 595.3pt; margin: 36.0pt; } div.Section1 { page: Section1; }

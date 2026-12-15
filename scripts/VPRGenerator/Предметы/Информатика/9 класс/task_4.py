@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 4,
     "title": "Кратчайший путь в графе по таблице протяжённости дорог",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["standard", "via_mid", "villages", "longest_seg"]
 }
 
 # =============================================================================
@@ -311,21 +312,21 @@ def generate_longest_segment():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     for _ in range(50):
-        archetype = random.choices(
+        chosen = archetype if archetype is not None else (random.choices(
             ["standard", "via_mid", "villages", "longest_seg"],
             weights=[0.48, 0.32, 0.12, 0.08],
             k=1
-        )[0]
+        )[0])
 
-        if archetype == "standard":
+        if chosen == "standard":
             res = generate_standard_shortest()
-        elif archetype == "via_mid":
+        elif chosen == "via_mid":
             res = generate_via_intermediate()
-        elif archetype == "villages":
+        elif chosen == "villages":
             res = generate_story_villages()
         else:
             res = generate_longest_segment()

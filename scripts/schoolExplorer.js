@@ -94,7 +94,10 @@ window.initSchoolExplorer = function () {
         isCatalogLoaded: false, isCatalogLoading: false,
         marksCache: new Map(),
         periodsScheduleCache: new Map(),
-        studentProfileCache: new Map()
+        studentProfileCache: new Map(),
+        repeaterCache: new Map(),
+        repeaterInFlight: new Map(),
+        pastGroupLevelCache: new Map()
     };
 
     let activeAbort = null;
@@ -491,19 +494,19 @@ window.initSchoolExplorer = function () {
         }
 
         btnExcel.onclick = () => {
-            if (!currentPid) return alert('Ошибка идентификации профиля');
-            chrome.storage.local.get(`mesh_students_data_${currentPid}`, d => d[`mesh_students_data_${currentPid}`] ? exportToExcel(d[`mesh_students_data_${currentPid}`]) : alert('База пуста'));
+            if (!currentPid) return meshToast('Ошибка идентификации профиля', 'error');
+            chrome.storage.local.get(`mesh_students_data_${currentPid}`, d => d[`mesh_students_data_${currentPid}`] ? exportToExcel(d[`mesh_students_data_${currentPid}`]) : meshToast('База пуста', 'warning'));
         };
 
-        btnDel.onclick = () => {
-            if (!currentPid || !confirm('Удалить сохранённую базу с этого компьютера?')) return;
+        btnDel.onclick = async () => {
+            if (!currentPid || !(await meshConfirm('Удалить сохранённую базу с этого компьютера?', { title: 'Удаление базы', confirmText: 'Удалить', danger: true }))) return;
             chrome.storage.local.remove([`mesh_students_data_${currentPid}`, `mesh_students_date_${currentPid}`], () => { toggleVis(diffBox, false); updateState('no_db'); });
         };
 
         btnSync.onclick = async () => {
-            if (typeof XLSX === 'undefined') return alert('Ошибка: библиотека XLSX не найдена.');
+            if (typeof XLSX === 'undefined') return meshToast('Ошибка: библиотека XLSX не найдена.', 'error');
             if (!currentPid) {
-                try { currentPid = (await ensureAuth()).pid; } catch { return alert('Не удалось получить токен. Обновите страницу.'); }
+                try { currentPid = (await ensureAuth()).pid; } catch { return meshToast('Не удалось получить токен. Обновите страницу.', 'error'); }
             }
             const kD = `mesh_students_data_${currentPid}`, kT = `mesh_students_date_${currentPid}`;
             const oldData = await new Promise(r => chrome.storage.local.get(kD, d => r(d[kD] || null)));
@@ -517,7 +520,7 @@ window.initSchoolExplorer = function () {
                     const pct = Math.round((done / Math.max(1, tot)) * 100);
                     progBar.style.width = `${pct}%`; progPct.textContent = `${pct}%`; progTxt.textContent = txt;
                 });
-                if (crawlerAbort.aborted) { alert('Сбор остановлен. Данные сохранены без изменений.'); return checkCache(); }
+                if (crawlerAbort.aborted) { meshToast('Сбор остановлен. Данные сохранены без изменений.', 'info'); return checkCache(); }
                 if (finalData) {
                     const date = new Date().toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
                     chrome.storage.local.set({ [kD]: finalData, [kT]: date }, () => {
@@ -525,7 +528,7 @@ window.initSchoolExplorer = function () {
                         renderDiff(diffBox, oldData, finalData);
                     });
                 }
-            } catch (e) { alert('Ошибка: ' + e.message); checkCache(); }
+            } catch (e) { meshToast('Ошибка: ' + e.message, 'error'); checkCache(); }
         };
     }
 
@@ -1344,7 +1347,7 @@ window.initSchoolExplorer = function () {
                     const auth = await ensureAuth();
                     currentSchoolKey = state.schoolId || auth.pid || 'default';
                 } catch {
-                    return alert('Не удалось получить токен. Обновите страницу.');
+                    return meshToast('Не удалось получить токен. Обновите страницу.', 'error');
                 }
             }
 
@@ -1369,7 +1372,7 @@ window.initSchoolExplorer = function () {
                 }, oldData);
 
                 if (crawlerAbort.aborted) {
-                    alert('Сбор остановлен. Собранные данные сохранены.');
+                    meshToast('Сбор остановлен. Собранные данные сохранены.', 'info');
                 }
 
                 if (finalData && Object.keys(finalData).length > 0) {
@@ -1385,13 +1388,13 @@ window.initSchoolExplorer = function () {
                     checkCache();
                 }
             } catch (e) {
-                alert('Ошибка при сборе базы: ' + e.message);
+                meshToast('Ошибка при сборе базы: ' + e.message, 'error');
                 checkCache();
             }
         };
 
-        btnDel.onclick = () => {
-            if (!currentSchoolKey || !confirm('Удалить сохранённую базу всех учеников школы с этого компьютера?')) return;
+        btnDel.onclick = async () => {
+            if (!currentSchoolKey || !(await meshConfirm('Удалить сохранённую базу всех учеников школы с этого компьютера?', { title: 'Удаление базы школы', confirmText: 'Удалить', danger: true }))) return;
             const kD = `mesh_all_pupils_data_${currentSchoolKey}`;
             const kT = `mesh_all_pupils_date_${currentSchoolKey}`;
             chrome.storage.local.remove([kD, kT], () => {
@@ -1401,7 +1404,7 @@ window.initSchoolExplorer = function () {
         };
 
         btnExcel.onclick = () => {
-            if (!groupedData || !Object.keys(groupedData).length) return alert('База пуста');
+            if (!groupedData || !Object.keys(groupedData).length) return meshToast('База пуста', 'warning');
             exportToExcel(groupedData);
         };
 
@@ -1510,16 +1513,17 @@ window.initSchoolExplorer = function () {
     function getCardData(l, mode, curEntityName) {
         const meta = state.groupCache.get(l.group_id) || {};
         const fullGroup = meta.fullName || l.group?.name || l.group_name || `Группа ${l.group_id}`;
-        const ndoFlag = isNdo(l);
+        const ecFlag = Boolean(l.is_extracurricular);
+        const ndoFlag = !ecFlag && isNdo(l);
         const rName = cleanRoom(state.roomMap.get(l.room_id) || l.room_id || l.room_name);
         const bld = state.roomBldMap.get(l.room_id) || l.building_name;
         const subName = meta.subjectName || l.subject_name || '—';
 
         if (mode === 'classes') {
             const tShort = formatFioShort(l.teacher_name);
-            return { title: subName, subtitle: tShort !== '—' ? `👤 ${tShort}` : '', rName, bld, ndoFlag };
+            return { title: subName, subtitle: tShort !== '—' ? `👤 ${tShort}` : '', rName, bld, ndoFlag, ecFlag };
         }
-        return { title: viewOpts.shortClasses ? extractClass(fullGroup, curEntityName, ndoFlag) : fullGroup, subtitle: subName, rName, bld, ndoFlag };
+        return { title: viewOpts.shortClasses ? extractClass(fullGroup, curEntityName, ndoFlag) : fullGroup, subtitle: subName, rName, bld, ndoFlag, ecFlag };
     }
 
     function toggleCalendar(wrapper, onSelect) {
@@ -1677,7 +1681,7 @@ window.initSchoolExplorer = function () {
             const blobUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
             const win = window.open(blobUrl, '_blank');
             if (win) setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-            else alert('Разрешите всплывающие окна для печати.');
+            else meshToast('Разрешите всплывающие окна для печати.', 'warning');
         };
 
         const renderGrid = () => {
@@ -1706,9 +1710,12 @@ window.initSchoolExplorer = function () {
                     if (!lList.length) return `<td style="border:1px solid #cbd5e1;background:#fafafa;"></td>`;
                     return `<td style="border:1px solid #cbd5e1;padding:4px;vertical-align:top;background:#fff;">${lList.map(l => {
                         const card = getCardData(l, mode, currEntityName);
-                        return `<div style="background:#fff;border:1px solid ${card.ndoFlag ? '#fed7aa' : '#cbd5e1'};border-left:4px solid ${card.ndoFlag ? '#f97316' : (isClasses ? '#0284c7' : '#22c55e')};border-radius:6px;padding:6px 8px;display:block;margin-bottom:4px;box-shadow:0 1px 3px rgba(0,0,0,0.05);text-align:left;">
+                        const borderL = card.ecFlag ? '#7c3aed' : (card.ndoFlag ? '#f97316' : (isClasses ? '#0284c7' : '#22c55e'));
+                        const borderC = card.ecFlag ? '#ddd6fe' : (card.ndoFlag ? '#fed7aa' : '#cbd5e1');
+                        return `<div style="background:#fff;border:1px solid ${borderC};border-left:4px solid ${borderL};border-radius:6px;padding:6px 8px;display:block;margin-bottom:4px;box-shadow:0 1px 3px rgba(0,0,0,0.05);text-align:left;">
                             <div style="display:block;width:100%;">
                                 <span style="float:right;margin-left:6px;margin-bottom:2px;font-size:10px;font-weight:700;color:${card.ndoFlag ? '#c2410c' : '#15803d'};background:${card.ndoFlag ? '#ffedd5' : '#dcfce7'};padding:1px 5px;border-radius:3px;white-space:nowrap;">каб. ${card.rName}</span>
+                                ${card.ecFlag ? `<span style="float:right;margin-left:4px;font-size:9.5px;font-weight:700;color:#6d28d9;background:#ede9fe;padding:1px 5px;border-radius:3px;">ВД</span>` : ''}
                                 <span style="font-weight:800;font-size:13px;color:#1e293b;line-height:1.25;display:inline;word-break:break-word;">${card.title}</span>
                             </div>
                             <div style="clear:both;font-size:11px;color:#64748b;line-height:1.2;margin-top:2px;">${card.subtitle}</div>
@@ -1740,7 +1747,7 @@ window.initSchoolExplorer = function () {
 
         runBtn.onclick = async () => {
             const selId = tSel.value;
-            if (!selId) return alert(isClasses ? 'Выберите класс.' : 'Выберите учителя.');
+            if (!selId) return meshToast(isClasses ? 'Выберите класс.' : 'Выберите учителя.', 'warning');
             currEntityName = isClasses
                 ? (state.classes.find(c => String(c.id) === String(selId))?.name || `Класс #${selId}`)
                 : (state.teachers.find(t => String(t.id) === String(selId))?.fio || `Учитель #${selId}`);
@@ -1753,15 +1760,24 @@ window.initSchoolExplorer = function () {
 
             try {
                 const qParam = isClasses ? `class_unit_id=${selId}` : `teacher_id=${selId}`;
-                const raw = await apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&${qParam}&from=${state.selectedWeek.from}&to=${state.selectedWeek.to}&with_lesson_info=true&with_rooms_info=true&page=1&per_page=400&original=true`, 'journalw', signal, 5000);
+                const ecHeaders = { authorization: `Bearer ${state.token}`, ...(state.profileId ? { 'profile-id': String(state.profileId) } : {}), aid: String(state.aid), 'x-mes-hostid': '9', 'x-mes-roleid': '9' };
+                const ecPromise = window.MeshEcApi?.loadSchedule({
+                    apiBase: getApiBase(), aid: state.aid, from: state.selectedWeek.from, to: state.selectedWeek.to, headers: ecHeaders, signal,
+                    ...(isClasses ? { classUnitIds: [selId], className: currEntityName } : { teacherId: selId })
+                }).then(list => list.map(it => ({ ...it, teacher_name: it.teacher_name || state.teacherMap.get(Number(it.teacher_id)) || '' }))).catch(() => []) || Promise.resolve([]);
+
+                const [raw, ecLessons] = await Promise.all([
+                    apiGet(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${state.aid}&${qParam}&from=${state.selectedWeek.from}&to=${state.selectedWeek.to}&with_lesson_info=true&with_rooms_info=true&page=1&per_page=400&original=true`, 'journalw', signal, 5000),
+                    ecPromise
+                ]);
                 if (signal.aborted) return;
-                currLessons = Array.isArray(raw) ? raw : (raw?.schedule_items || []);
+                currLessons = [...(Array.isArray(raw) ? raw : (raw?.schedule_items || [])), ...ecLessons];
 
                 if (!currLessons.length) {
                     resDiv.innerHTML = `<div style="text-align:center;background:#fffbeb;border:1px solid #fef3c7;border-radius:8px;padding:25px;color:#b45309;"><div style="font-size:15px;font-weight:700;">Уроков не найдено</div><div style="font-size:12.5px;margin-top:4px;">В базе нет уроков для <b>${currEntityName}</b> на выбранную неделю.</div></div>`;
                     return;
                 }
-                await resolveGroups([...new Set(currLessons.map(l => l.group_id).filter(Boolean))]);
+                await resolveGroups([...new Set(currLessons.filter(l => !l.is_extracurricular).map(l => l.group_id).filter(Boolean))]);
                 if (!signal.aborted) renderGrid();
             } catch (e) {
                 if (e.name !== 'AbortError') resDiv.innerHTML = `<div style="padding:25px;text-align:center;color:#dc2626;">Ошибка загрузки расписания.</div>`;
@@ -1777,11 +1793,14 @@ window.initSchoolExplorer = function () {
     // =========================================================================
 
     let marksSessionRequests = 0;
-    const MARKS_CACHE_VERSION = 2;
     const getSup = w => (typeof getMeshSup === 'function' ? getMeshSup(w) : '');
     const calcExpectedMark = avg => (avg === null || isNaN(avg)) ? null : roundMeshMark(avg, state.roundingLimits);
     const getMarkColor = avg => getMeshMarkColor(avg, state.roundingLimits);
     const normalizeIsoDate = raw => (typeof normMeshIsoDate === 'function' ? normMeshIsoDate(raw) : '');
+    const renderRepeaterTag = (sid, size = 11) => {
+        const rep = state.repeaterCache.get(Number(sid));
+        return rep?.isRepeater ? `<span style="color:#dc2626;font-weight:700;font-size:${size}px;margin-left:6px;" title="${rep.reason}">Второгодник</span>` : '';
+    };
     const cmpNullable = (va, vb, dir) => {
         const hasA = va !== null && va !== undefined, hasB = vb !== null && vb !== undefined;
         if (!hasA && !hasB) return 0;
@@ -1808,6 +1827,7 @@ window.initSchoolExplorer = function () {
         }
         return null;
     }
+
 
     function classifyFinalMark(fm, periods) {
         if (!fm || fm.deleted_at || fm.deleted_by || fm.is_deleted || fm.eliminated) return null;
@@ -1841,6 +1861,7 @@ window.initSchoolExplorer = function () {
         return null;
     }
 
+
     function renderFinalMarkBadge(val, expectedVal = null, periodLabel = '', compact = false) {
         const sizeStyle = compact
             ? 'min-width:22px;height:22px;font-size:11.5px;padding:0 4px;'
@@ -1873,6 +1894,30 @@ window.initSchoolExplorer = function () {
         return await apiGet(url, sub, signal);
     }
 
+    /** Параллельная пагинация для /marks и /final_marks (per_page=1000) */
+    async function fetchMarksPaginated(baseUrl, extractArr, filterFn, signal = null) {
+        const sep = baseUrl.includes('?') ? '&' : '?';
+        const firstRaw = await marksApiGet(`${baseUrl}${sep}per_page=1000&page=1`, 'journalw', signal).catch(() => null);
+        const firstArr = extractArr(firstRaw);
+        const out = [];
+        firstArr.forEach(x => { if (filterFn(x)) out.push(x); });
+        if (firstArr.length < 1000 || signal?.aborted) return out;
+
+        for (let start = 2; !signal?.aborted; start += 3) {
+            const pages = await Promise.all([start, start + 1, start + 2].map(p =>
+                marksApiGet(`${baseUrl}${sep}per_page=1000&page=${p}`, 'journalw', signal).catch(() => null)
+            ));
+            let hasMore = true;
+            for (const raw of pages) {
+                const arr = extractArr(raw);
+                arr.forEach(x => { if (filterFn(x)) out.push(x); });
+                if (arr.length < 1000) { hasMore = false; break; }
+            }
+            if (!hasMore) break;
+        }
+        return out;
+    }
+
     /** Загрузка аттестационных периодов (триместры / четверти / полугодия) с кэшированием в RAM */
     async function fetchAttestationPeriodsSchedule(apsId, psId = null, signal = null) {
         for (const [pref, id, ep] of [['aps', apsId, 'attestation_periods_schedules'], ['ps', psId, 'periods_schedules']]) {
@@ -1885,33 +1930,102 @@ window.initSchoolExplorer = function () {
         return null;
     }
 
+    /** Проверка, оставался ли ученик на повторное обучение (включая прошлые годы) */
+    async function checkStudentRepeater(studentId, currentLevel, signal = null) {
+        const sid = Number(studentId);
+        if (!sid) return { isRepeater: false, reason: '' };
+        if (state.repeaterCache.has(sid)) return state.repeaterCache.get(sid);
+        if (state.repeaterInFlight.has(sid)) return state.repeaterInFlight.get(sid);
+
+        const p = (async () => {
+            try {
+                const curAid = Number(state.aid);
+                const years = (typeof getMeshAcademicYears === 'function' ? await getMeshAcademicYears().catch(() => []) : [])
+                    .filter(y => Number(y.id) < curAid)
+                    .sort((a, b) => Number(b.id) - Number(a.id))
+                    .slice(0, 6);
+
+                const history = [];
+                if (currentLevel > 0) history.push({ aid: curAid, yearName: 'текущий год', level: Number(currentLevel), cls: `${currentLevel} кл.` });
+
+                for (const y of years) {
+                    if (signal?.aborted) break;
+                    const yAid = String(y.id);
+                    const headers = {
+                        authorization: `Bearer ${state.token}`,
+                        ...(state.profileId ? { 'profile-id': String(state.profileId) } : {}),
+                        aid: yAid,
+                        'x-mes-subsystem': 'journalw',
+                        'x-mes-hostid': '9',
+                        'x-mes-roleid': '9',
+                        accept: 'application/json'
+                    };
+                    const mRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/marks?student_profile_id=${sid}&academic_year_id=${yAid}&per_page=5`, { headers, signal }).catch(() => null);
+                    if (!mRes || !mRes.ok) break;
+                    const mRaw = await mRes.json().catch(() => []);
+                    const own = (Array.isArray(mRaw) ? mRaw : []).find(m => Number(m.student_profile_id) === sid && m.group_id);
+                    if (!own) break;
+
+                    const gKey = `${yAid}_${own.group_id}`;
+                    let gInfo = state.pastGroupLevelCache.get(gKey);
+                    if (!gInfo) {
+                        const gRes = await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${own.group_id}&academic_year_id=${yAid}&per_page=1`, { headers, signal }).catch(() => null);
+                        if (gRes && gRes.ok) {
+                            const gJson = await gRes.json().catch(() => []);
+                            const g0 = (Array.isArray(gJson) ? gJson : (gJson?.groups || []))[0];
+                            if (g0) {
+                                const cls = g0.class_unit_name || g0.name || '';
+                                const level = Number(g0.class_level_id) || getClassParallelNum(cls) || null;
+                                gInfo = { level, cls };
+                                state.pastGroupLevelCache.set(gKey, gInfo);
+                            }
+                        }
+                    }
+                    if (gInfo?.level > 0) {
+                        history.push({ aid: Number(y.id), yearName: y.name || yAid, level: gInfo.level, cls: gInfo.cls || `${gInfo.level} кл.` });
+                    }
+                }
+
+                let isRepeater = false;
+                let reason = '';
+                const asc = [...history].sort((a, b) => a.aid - b.aid);
+                for (let i = 0; i < asc.length && !isRepeater; i++) {
+                    for (let j = i + 1; j < asc.length; j++) {
+                        if (asc[i].level >= asc[j].level) {
+                            isRepeater = true;
+                            reason = `Повторное обучение: ${asc[i].yearName} (${asc[i].cls}) → ${asc[j].yearName} (${asc[j].cls})`;
+                            break;
+                        }
+                    }
+                }
+
+                const res = { isRepeater, reason };
+                if (!signal?.aborted) state.repeaterCache.set(sid, res);
+                return res;
+            } catch (e) {
+                return { isRepeater: false, reason: '' };
+            } finally {
+                state.repeaterInFlight.delete(sid);
+            }
+        })();
+
+        state.repeaterInFlight.set(sid, p);
+        return p;
+    }
+
     /** Загрузка итоговых оценок по списку student_profile_ids (работает и для своих, и для чужих классов) */
     async function fetchClassFinalMarksByStudents(studentIds, signal = null) {
         if (!studentIds || !studentIds.length) return [];
         const idSet = new Set(studentIds.map(Number));
-        const allFinals = [];
-        // Чанки по 40 учеников: ~40 * 18 * 4 <= 3000 записей, но с пагинацией per_page=1000 гарантированно заберём всё
-        for (let i = 0; i < studentIds.length; i += 40) {
-            const chunk = studentIds.slice(i, i + 40);
-            let page = 1;
-            while (true) {
-                if (signal?.aborted) return allFinals;
-                const url = `${getApiBase()}/api/ej/core/teacher/v1/final_marks?student_profile_ids=${chunk.join(',')}&academic_year_id=${state.aid}&per_page=1000&page=${page}`;
-                const raw = await marksApiGet(url, 'journalw', signal);
-                const arr = Array.isArray(raw) ? raw : (raw?.final_marks || []);
-                if (!arr.length) break;
-                arr.forEach(fm => {
-                    if (!fm || fm.deleted_at || fm.eliminated) return;
-                    if (!idSet.has(Number(fm.student_profile_id))) return;
-                    if (fm.academic_year_id && String(fm.academic_year_id) !== String(state.aid)) return;
-                    allFinals.push(fm);
-                });
-                if (arr.length < 1000) break;
-                page++;
-                await sleep(80);
-            }
-        }
-        return allFinals;
+        const chunks = [];
+        for (let i = 0; i < studentIds.length; i += 40) chunks.push(studentIds.slice(i, i + 40));
+        const parts = await Promise.all(chunks.map(chunk => fetchMarksPaginated(
+            `${getApiBase()}/api/ej/core/teacher/v1/final_marks?student_profile_ids=${chunk.join(',')}&academic_year_id=${state.aid}`,
+            raw => Array.isArray(raw) ? raw : (raw?.final_marks || []),
+            fm => fm && !fm.deleted_at && !fm.eliminated && idSet.has(Number(fm.student_profile_id)) && (!fm.academic_year_id || String(fm.academic_year_id) === String(state.aid)),
+            signal
+        )));
+        return parts.flat();
     }
 
     /** Загрузка и кэширование полных данных об успеваемости класса (периоды + текущие + итоговые) */
@@ -1919,16 +2033,10 @@ window.initSchoolExplorer = function () {
         const cid = clsObj.id;
         if (!forceRefresh) {
             const mem = state.marksCache.get(cid);
-            if (mem && mem.cacheVersion === MARKS_CACHE_VERSION) return mem;
-            const k = `mesh_marks_cache_${cid}`;
-            const disk = await new Promise(r => chrome.storage.local.get(k, res => r(res[k] || null)));
-            if (disk && disk.cacheVersion === MARKS_CACHE_VERSION) {
-                state.marksCache.set(cid, disk);
-                return disk;
-            }
+            if (mem) return mem;
         }
 
-        onProgress?.(15, 'Группы, предметы и учителя класса...');
+        onProgress?.(15, 'Группы и ученики класса...');
         const groupTeacherMap = {};
         const groupSubjectMap = {};
         const groupSubjectIdMap = {};
@@ -1940,7 +2048,12 @@ window.initSchoolExplorer = function () {
         const allStudentIds = new Set();
 
         const gUrl = `${getApiBase()}/api/ej/plan/teacher/v1/groups?academic_year_id=${state.aid}&class_unit_id=${cid}&with_periods_schedule_id=true&with_teacher_loads=true&per_page=200`;
-        const gRaw = await marksApiGet(gUrl, 'journalw', signal);
+        const stUrl = `${getApiBase()}/api/ej/core/teacher/v1/student_profiles?academic_year_id=${state.aid}&class_unit_ids=${cid}&with_deleted=false&with_groups=true&per_page=200`;
+        const [gRaw, stRaw] = await Promise.all([
+            marksApiGet(gUrl, 'journalw', signal),
+            marksApiGet(stUrl, 'teacherweb', signal).catch(() => null)
+        ]);
+        if (signal?.aborted) return null;
         let gList = Array.isArray(gRaw) ? gRaw : (gRaw?.groups || []);
 
         const parseGroup = g => {
@@ -2001,7 +2114,7 @@ window.initSchoolExplorer = function () {
             allGroupIds = [...new Set(schList.map(x => Number(x.group_id)).filter(Boolean))];
         }
 
-        onProgress?.(40, 'Загрузка расписания триместров / четвертей...');
+        onProgress?.(55, 'Загрузка оценок и периодов...');
         const pickMostFrequent = map => {
             let bestId = null, maxCnt = 0;
             map.forEach((cnt, id) => { if (cnt > maxCnt) { maxCnt = cnt; bestId = id; } });
@@ -2009,56 +2122,135 @@ window.initSchoolExplorer = function () {
         };
         const primaryApsId = pickMostFrequent(apsIdCounts);
         const primaryPsId = pickMostFrequent(psIdCounts);
-        let periodData = await fetchAttestationPeriodsSchedule(primaryApsId, primaryPsId, signal);
 
-        onProgress?.(55, 'Загрузка списка учеников класса...');
         const pupilsMap = {};
-        const stRaw = await marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/student_profiles?academic_year_id=${state.aid}&class_unit_ids=${cid}&with_deleted=false&per_page=200`, 'teacherweb', signal).catch(() => null);
         const stList = Array.isArray(stRaw) ? stRaw : (stRaw?.student_profiles || stRaw?.data || []);
+        const actualStudentIds = new Set();
+        const allGroupIdsSet = new Set(allGroupIds);
+        const transferredIds = [];
         stList.forEach(st => {
             const id = Number(st?.id);
             if (!id) return;
-            allStudentIds.add(id);
+            actualStudentIds.add(id);
             const fio = extractStudentFio(st);
             if (fio) pupilsMap[id] = fio;
+            if (Array.isArray(st.groups) && st.groups.some(g => {
+                const gid = Number(g?.id ?? g);
+                return gid && !allGroupIdsSet.has(gid);
+            })) {
+                transferredIds.push(id);
+            }
         });
 
-        const sIdArr = Array.from(allStudentIds);
+        const sIdArr = actualStudentIds.size > 0 ? Array.from(actualStudentIds) : Array.from(allStudentIds);
         const missingNameIds = sIdArr.filter(id => !pupilsMap[id]);
-        for (let i = 0; i < missingNameIds.length; i += 100) {
-            if (signal?.aborted) return null;
-            const chunk = missingNameIds.slice(i, i + 100);
-            const nRes = await marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${chunk.join(',')}`, 'teacherweb', signal).catch(() => []);
-            (Array.isArray(nRes) ? nRes : []).forEach(p => {
-                pupilsMap[p.id || p.profile_id] = p.full_name || `${p.last_name} ${p.first_name}`;
-            });
-        }
+        const nameChunks = [];
+        for (let i = 0; i < missingNameIds.length; i += 100) nameChunks.push(missingNameIds.slice(i, i + 100));
+
+        const [periodDataInit, namePages, allClassMarks, allFinalMarks] = await Promise.all([
+            fetchAttestationPeriodsSchedule(primaryApsId, primaryPsId, signal),
+            Promise.all(nameChunks.map(chunk => marksApiGet(`${getApiBase()}/api/ej/core/teacher/v1/split_chat/get_profile_full_name?profile_ids=${chunk.join(',')}`, 'teacherweb', signal).catch(() => []))),
+            allGroupIds.length
+                ? fetchMarksPaginated(`${getApiBase()}/api/ej/core/teacher/v1/marks?group_ids=${allGroupIds.join(',')}`, raw => Array.isArray(raw) ? raw : [], m => m && !m.deleted_by && !m.deleted_at, signal)
+                : Promise.resolve([]),
+            fetchClassFinalMarksByStudents(sIdArr, signal)
+        ]);
+        if (signal?.aborted) return null;
+
+        let periodData = periodDataInit;
+        namePages.flat().forEach(p => {
+            if (p) pupilsMap[p.id || p.profile_id] = p.full_name || `${p.last_name} ${p.first_name}`;
+        });
         const studentsList = sIdArr.map(id => ({
             id,
             name: pupilsMap[id] || `Ученик ID ${id}`
         })).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
 
-        onProgress?.(70, 'Загрузка текущих оценок класса...');
-        let allClassMarks = [];
-        if (allGroupIds.length) {
-            let page = 1;
-            while (true) {
-                if (signal?.aborted) return null;
-                const mUrl = `${getApiBase()}/api/ej/core/teacher/v1/marks?group_ids=${allGroupIds.join(',')}&per_page=1000&page=${page}`;
-                const mRaw = await marksApiGet(mUrl, 'journalw', signal);
-                if (!Array.isArray(mRaw) || mRaw.length === 0) break;
-                allClassMarks = allClassMarks.concat(mRaw.filter(m => !m.deleted_by && !m.deleted_at));
-                if (mRaw.length < 1000) break;
-                page++;
-                await sleep(150);
-            }
-        }
-
-        onProgress?.(86, 'Загрузка итоговых оценок за периоды...');
-        const allFinalMarks = await fetchClassFinalMarksByStudents(sIdArr, signal);
-
         if (!periodData || !periodData.periods?.length) {
             periodData = buildMeshFallbackPeriods(allClassMarks);
+        }
+
+        // Детектор переведённых учеников (работает и для чужих классов, где student_profiles возвращает [])
+        const needFullMarksIds = new Set(transferredIds);
+        if (allClassMarks.length) {
+            const stuMetaMap = new Map();
+            const byPeriodSub = new Map();
+            allClassMarks.forEach(m => {
+                const sid = Number(m.student_profile_id);
+                if (!sid) return;
+                const dIso = normalizeIsoDate(m.date);
+                let meta = stuMetaMap.get(sid);
+                if (!meta) { meta = { minDate: '', cnt: 0 }; stuMetaMap.set(sid, meta); }
+                meta.cnt++;
+                if (dIso && (!meta.minDate || dIso < meta.minDate)) meta.minDate = dIso;
+
+                const val = parseInt(m.name, 10), w = Number(m.weight) || 1;
+                const subId = Number(m.subject_id || groupSubjectIdMap[m.group_id] || 0);
+                if (!isNaN(val) && subId) {
+                    const pNum = matchMeshMarkPeriod(m, periodData.periods)?.number || 'all';
+                    const key = `${sid}_${pNum}_${subId}`;
+                    const b = byPeriodSub.get(key) || { wSum: 0, wTot: 0 };
+                    b.wSum += val * w; b.wTot += w;
+                    byPeriodSub.set(key, b);
+                }
+            });
+
+            let classMinDate = '';
+            stuMetaMap.forEach(meta => {
+                if (meta.cnt >= 5 && meta.minDate && (!classMinDate || meta.minDate < classMinDate)) classMinDate = meta.minDate;
+            });
+            if (!classMinDate) {
+                stuMetaMap.forEach(meta => {
+                    if (meta.minDate && (!classMinDate || meta.minDate < classMinDate)) classMinDate = meta.minDate;
+                });
+            }
+            const classMinMs = classMinDate ? Date.parse(classMinDate) : NaN;
+
+            sIdArr.forEach(sid => {
+                const meta = stuMetaMap.get(sid);
+                if (!meta || meta.cnt === 0) { needFullMarksIds.add(sid); return; }
+                if (!Number.isNaN(classMinMs) && meta.minDate) {
+                    const diffDays = (Date.parse(meta.minDate) - classMinMs) / 86400000;
+                    if (diffDays >= 21) needFullMarksIds.add(sid);
+                }
+            });
+
+            allFinalMarks.forEach(fm => {
+                const sid = Number(fm.student_profile_id);
+                if (!sid || needFullMarksIds.has(sid)) return;
+                const cls = classifyFinalMark(fm, periodData.periods);
+                if (cls.kind !== 'period' || !cls.periodNum) return;
+                const subId = Number(fm.subject_id || 0);
+                const officialNum = parseInt(cls.value, 10);
+                if (!subId || isNaN(officialNum)) return;
+                const b = byPeriodSub.get(`${sid}_${cls.periodNum}_${subId}`);
+                if (!b || b.wTot === 0 || calcExpectedMark(b.wSum / b.wTot) !== officialNum) {
+                    needFullMarksIds.add(sid);
+                }
+            });
+        }
+
+        if (needFullMarksIds.size) {
+            const seenMarkIds = new Set(allClassMarks.map(m => m.id).filter(Boolean));
+            const targetIds = Array.from(needFullMarksIds);
+            let tIdx = 0;
+            await Promise.all(Array.from({ length: Math.min(4, targetIds.length) }, async () => {
+                while (tIdx < targetIds.length && !signal?.aborted) {
+                    const sid = targetIds[tIdx++];
+                    const extra = await fetchMarksPaginated(
+                        `${getApiBase()}/api/ej/core/teacher/v1/marks?student_profile_id=${sid}&academic_year_id=${state.aid}`,
+                        raw => Array.isArray(raw) ? raw : (raw?.marks || raw?.data || []),
+                        m => Number(m.student_profile_id) === sid && !m.deleted_by && !m.deleted_at,
+                        signal
+                    );
+                    extra.forEach(m => {
+                        if (m.id && seenMarkIds.has(m.id)) return;
+                        if (m.id) seenMarkIds.add(m.id);
+                        allClassMarks.push(m);
+                    });
+                }
+            }));
+            if (signal?.aborted) return null;
         }
 
         // Дополнительный поиск учителей по создателям выставленных оценок
@@ -2072,7 +2264,6 @@ window.initSchoolExplorer = function () {
         });
 
         const cacheData = {
-            cacheVersion: MARKS_CACHE_VERSION,
             classUnitId: cid,
             className: clsObj.name || `Класс ${cid}`,
             mentorName: clsObj.mentorName || '—',
@@ -2094,12 +2285,18 @@ window.initSchoolExplorer = function () {
         };
 
         state.marksCache.set(cid, cacheData);
-        chrome.storage.local.set({ [`mesh_marks_cache_${cid}`]: cacheData });
         return cacheData;
     }
 
     /** Полная аналитика по классу в разрезе выбранного периода (триместр/четверть или весь год) */
     function processClassAnalytics(data, periodFilter = 'all') {
+        const pKey = String(periodFilter || 'all');
+        if (data._analytics?.[pKey]) return data._analytics[pKey];
+        const _now = new Date();
+        const todayIso = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}-${String(_now.getDate()).padStart(2, '0')}`;
+        const isActivePt = m => (typeof isMeshActivePoint === 'function')
+            ? isMeshActivePoint(m, todayIso)
+            : (m?.is_point === true && (!m.point_date || normalizeIsoDate(m.point_date) >= todayIso));
         const { students, marks, groupSubjects, groupTeachers, allGroupIds } = data;
         const groupStudents = data.groupStudents || {};
         const groupSubjectIds = data.groupSubjectIds || {};
@@ -2210,7 +2407,7 @@ window.initSchoolExplorer = function () {
 
             myMarks.forEach(m => {
                 const gid = String(m.group_id);
-                const sName = groupSubjects[gid] || `Группа ${gid}`;
+                const sName = groupSubjects[gid] || subjectIdToName[m.subject_id] || m.subject_name || `Группа ${gid}`;
                 const tName = groupTeachers[gid] || '—';
 
                 if (!subjects[sName]) {
@@ -2246,6 +2443,7 @@ window.initSchoolExplorer = function () {
             const badSubjects = [];
             const troikiSubjects = [];
             const chetverkiSubjects = [];
+            const mismatchSubjects = [];
 
             Object.entries(subjects).forEach(([sName, sData]) => {
                 if (sData.marks.length) {
@@ -2253,6 +2451,7 @@ window.initSchoolExplorer = function () {
                     sData.marks.sort((a, b) => normalizeIsoDate(a.date).localeCompare(normalizeIsoDate(b.date)));
 
                     const num = sData.marks.filter(x => !isNaN(parseInt(x.name, 10)));
+                    sData.pointsCount = sData.marks.filter(isActivePt).length;
                     let sWeighted = 0, sW = 0;
                     num.forEach(x => {
                         const v = parseInt(x.name, 10), w = Number(x.weight) || 1;
@@ -2263,9 +2462,18 @@ window.initSchoolExplorer = function () {
                         const avg = sWeighted / sW;
                         sData.avg = avg;
                         sData.expectedFinal = calcExpectedMark(avg);
-                        sData.count = sData.marks.length;
-                        sData.str = sData.marks.map(x => `${x.name}${getSup(x.weight || 1)}`).join(' ');
+                        sData.count = num.length;
                     }
+                    const fmtTip = m => (typeof formatMeshPointTip === 'function' ? formatMeshPointTip(m) : 'Точка');
+                    sData.str = num.map(x => `${x.name}${getSup(x.weight || 1)}`).join(' ') || '—';
+                    sData.strHtml = num.map(x => {
+                        const label = `${x.name}${getSup(x.weight || 1)}`;
+                        return isActivePt(x) ? `<span class="msh-point-mark" title="${fmtTip(x)}">${label}</span>` : label;
+                    }).join(' ') || '—';
+                    sData.strPrintHtml = num.map(x => {
+                        const label = `${x.name}${getSup(x.weight || 1)}`;
+                        return isActivePt(x) ? `<span style="background:#d1d5db;color:#111;border-radius:3px;padding:0 3px;-webkit-print-color-adjust:exact;print-color-adjust:exact;">${label}</span>` : label;
+                    }).join(' ') || '—';
                 } else if (isAllYear) {
                     const pVals = Object.values(sData.finalsByPeriod || {}).map(v => parseInt(v, 10)).filter(n => !isNaN(n));
                     if (pVals.length) {
@@ -2275,6 +2483,8 @@ window.initSchoolExplorer = function () {
                 }
 
                 const officialNum = sData.finalMark !== null ? parseInt(sData.finalMark, 10) : NaN;
+                sData.isMismatch = !isNaN(officialNum) && sData.expectedFinal !== null && sData.expectedFinal !== undefined && officialNum !== sData.expectedFinal;
+                if (sData.isMismatch) mismatchSubjects.push(sName);
                 if (sData.avg !== null) {
                     sumAvg += sData.avg;
                     avgCount++;
@@ -2329,7 +2539,9 @@ window.initSchoolExplorer = function () {
                 subjects,
                 dvoiki, troiki, chetverki, pyaterki,
                 category, badgeText, badgeClass,
-                troikiSubjects, chetverkiSubjects, badSubjects
+                troikiSubjects, chetverkiSubjects, badSubjects,
+                mismatchSubjects,
+                hasMismatch: mismatchSubjects.length > 0
             };
         });
 
@@ -2362,7 +2574,7 @@ window.initSchoolExplorer = function () {
             });
 
             const subAvg = totalWeightsSum > 0 ? totalWeightedSum / totalWeightsSum : null;
-            const studentsWithMarks = studentStats.filter(st => st.subjects[sub]?.marks.length > 0).length || 1;
+            const studentsWithMarks = studentStats.filter(st => (st.subjects[sub]?.count || 0) > 0).length || 1;
 
             const subTeachers = [...new Set(
                 allGroupIds
@@ -2462,11 +2674,12 @@ window.initSchoolExplorer = function () {
         const oneTwoFoursCount = studentStats.filter(s => s.category === 'one_two_fours').length;
         const oneTwoThreesCount = studentStats.filter(s => s.category === 'one_two_threes').length;
         const riskCount = studentStats.filter(s => s.category === 'risk').length;
+        const mismatchCount = studentStats.filter(s => s.hasMismatch).length;
 
         const qualityCount = studentStats.filter(s => s.dvoiki === 0 && s.troiki === 0 && (s.chetverki > 0 || s.pyaterki > 0)).length;
         const passCount = studentStats.filter(s => s.dvoiki === 0 && (s.troiki > 0 || s.chetverki > 0 || s.pyaterki > 0)).length;
 
-        return {
+        const result = {
             periods,
             periodMeta,
             selectedPeriodObj,
@@ -2486,14 +2699,22 @@ window.initSchoolExplorer = function () {
                 medalCount,
                 oneTwoFoursCount,
                 oneTwoThreesCount,
-                riskCount
+                riskCount,
+                mismatchCount
             }
         };
+        (data._analytics = data._analytics || {})[pKey] = result;
+        return result;
     }
 
     /** Открытие модального окна Аналитики оценок */
     async function openMarksAnalyticsModal() {
         marksSessionRequests = 0;
+        state.marksCache.clear();
+        chrome.storage.local.get(null, all => {
+            const oldKeys = Object.keys(all || {}).filter(k => k.startsWith('mesh_marks_cache_'));
+            if (oldKeys.length) chrome.storage.local.remove(oldKeys);
+        });
         const { ov, bodySlot, close } = openBaseModal('📊 Оценки и срезы успеваемости', 'min(1600px, 97vw)', '92vh', 'background:linear-gradient(135deg,#7c3aed,#6d28d9)!important;');
         bodySlot.style.background = '#f8fafc';
         bodySlot.innerHTML = `<div style="display:flex;justify-content:center;align-items:center;height:100%;color:#7c3aed;font-weight:600;gap:10px;"><div class="mshhlpr-loader-icon">⏳</div><span>Инициализация каталогов школы...</span></div>`;
@@ -2502,6 +2723,7 @@ window.initSchoolExplorer = function () {
         const logDebug = () => {
             if (logged) return;
             logged = true;
+            state.marksCache.clear();
             console.log(`%c[МЭШ Помогатор][Оценки и срезы] Сессия закрыта. Всего выполнено запросов к API: ${marksSessionRequests}`, 'color:#7c3aed;font-weight:bold;font-size:12px;');
         };
         ov.querySelector('.mshhlpr-modal-close')?.addEventListener('click', logDebug, { once: true });
@@ -2528,7 +2750,7 @@ window.initSchoolExplorer = function () {
         if (!document.getElementById(styleId)) {
             const st = document.createElement('style');
             st.id = styleId;
-            st.textContent = `.msh-ma-tab-btn{padding:8px 16px;font-size:13px;font-weight:700;border:none;background:transparent;color:#64748b;border-bottom:3px solid transparent;cursor:pointer;transition:all .15s;display:inline-flex;align-items:center;gap:6px}.msh-ma-tab-btn:hover{color:#7c3aed}.msh-ma-tab-btn.active{color:#7c3aed;border-bottom-color:#7c3aed;background:#faf5ff}.msh-ma-chip{padding:4px 10px;border-radius:9999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid #e2e8f0;background:#fff;color:#475569;transition:all .15s;user-select:none}.msh-ma-chip:hover{border-color:#cbd5e1}.msh-ma-chip.active{background:#7c3aed;color:#fff;border-color:#7c3aed}.msh-period-chip{padding:4px 10px;border-radius:9999px;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid #ddd6fe;background:#faf5ff;color:#6d28d9;transition:all .15s;user-select:none;white-space:nowrap}.msh-period-chip:hover{border-color:#a78bfa;background:#ede9fe}.msh-period-chip.active{background:#7c3aed;color:#fff;border-color:#7c3aed;box-shadow:0 2px 6px rgba(124,58,237,.28)}.msh-ma-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#475569;font-size:15px;cursor:pointer;box-sizing:border-box;transition:all .15s;user-select:none;padding:0;flex-shrink:0}.msh-ma-icon-btn:hover{background:#f1f5f9;border-color:#7c3aed;color:#7c3aed;transform:rotate(45deg)}.msh-ma-icon-btn:active{transform:rotate(180deg) scale(.92)}.msh-ma-table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px}.msh-ma-table thead th{background:#f8fafc;color:#475569;font-weight:700;padding:8px 10px;border-bottom:2px solid #e2e8f0;text-align:left;position:sticky;top:0;z-index:20;white-space:nowrap;box-shadow:inset 0 -2px 0 #cbd5e1}.msh-ma-table thead th.sortable{cursor:pointer;user-select:none;transition:background .15s,color .15s}.msh-ma-table thead th.sortable:hover{background:#f1f5f9!important}.msh-ma-table td{padding:7px 10px;border-bottom:1px solid #f1f5f9;color:#1e293b;white-space:nowrap}.msh-ma-table tbody tr:hover td{background:#f8fafc!important}.badge-medal{background:#fef3c7;color:#b45309;border:1px solid #fde68a}.badge-good{background:#dbeafe;color:#1d4ed8;border:1px solid #bfdbfe}.badge-warn{background:#ffedd5;color:#c2410c;border:1px solid #fed7aa}.badge-risk{background:#fee2e2;color:#b91c1c;border:1px solid #fecaca}.badge-regular{background:#f1f5f9;color:#475569;border:1px solid #e2e8f0}.msh-score-pill{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:24px;padding:0 6px;border-radius:6px;font-weight:700;font-size:12px;box-sizing:border-box}.msh-final-pill{display:inline-flex;align-items:center;justify-content:center;border-radius:6px;font-weight:900;box-sizing:border-box;cursor:help}.msh-final-pill-est{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:22px;padding:0 5px;border-radius:6px;font-weight:700;font-size:11px;background:#f8fafc;color:#64748b;border:1px dashed #cbd5e1;box-sizing:border-box;cursor:help}.msh-ma-profile-compact .mshhlpr-modal-header{padding:12px 14px!important;border-radius:8px!important}.msh-ma-profile-compact .mshhlpr-modal-header h2{font-size:16px!important;line-height:1.25!important}.msh-ma-profile-compact .mshhlpr-grid-2{display:flex!important;flex-direction:column!important;gap:8px!important}.msh-ma-profile-compact .mshhlpr-info-card{padding:10px 12px!important;box-shadow:0 1px 3px rgba(0,0,0,.05)!important;border-radius:8px!important}.msh-ma-profile-compact .mshhlpr-info-title{font-size:12px!important;margin-bottom:6px!important}.msh-ma-profile-compact .mshhlpr-info-row{font-size:11.5px!important;gap:4px!important}`;
+            st.textContent = `.msh-ma-tab-btn{padding:8px 16px;font-size:13px;font-weight:700;border:none;background:transparent;color:#64748b;border-bottom:3px solid transparent;cursor:pointer;transition:all .15s;display:inline-flex;align-items:center;gap:6px}.msh-ma-tab-btn:hover{color:#7c3aed}.msh-ma-tab-btn.active{color:#7c3aed;border-bottom-color:#7c3aed;background:#faf5ff}.msh-ma-chip{padding:4px 10px;border-radius:9999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid #e2e8f0;background:#fff;color:#475569;transition:all .15s;user-select:none}.msh-ma-chip:hover{border-color:#cbd5e1}.msh-ma-chip.active{background:#7c3aed;color:#fff;border-color:#7c3aed}.msh-period-chip{padding:4px 10px;border-radius:9999px;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid #ddd6fe;background:#faf5ff;color:#6d28d9;transition:all .15s;user-select:none;white-space:nowrap}.msh-period-chip:hover{border-color:#a78bfa;background:#ede9fe}.msh-period-chip.active{background:#7c3aed;color:#fff;border-color:#7c3aed;box-shadow:0 2px 6px rgba(124,58,237,.28)}.msh-ma-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#475569;font-size:15px;cursor:pointer;box-sizing:border-box;transition:all .15s;user-select:none;padding:0;flex-shrink:0}.msh-ma-icon-btn:hover{background:#f1f5f9;border-color:#7c3aed;color:#7c3aed;transform:rotate(45deg)}.msh-ma-icon-btn:active{transform:rotate(180deg) scale(.92)}.msh-ma-table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px}.msh-ma-table thead th{background:#f8fafc;color:#475569;font-weight:700;padding:8px 10px;border-bottom:2px solid #e2e8f0;text-align:left;position:sticky;top:0;z-index:20;white-space:nowrap;box-shadow:inset 0 -2px 0 #cbd5e1}.msh-ma-table thead th.sortable{cursor:pointer;user-select:none;transition:background .15s,color .15s}.msh-ma-table thead th.sortable:hover{background:#f1f5f9!important}.msh-ma-table td{padding:7px 10px;border-bottom:1px solid #f1f5f9;color:#1e293b;white-space:nowrap}.msh-ma-table tbody tr:hover td{background:#f8fafc!important}.badge-medal{background:#fef3c7;color:#b45309;border:1px solid #fde68a}.badge-good{background:#dbeafe;color:#1d4ed8;border:1px solid #bfdbfe}.badge-warn{background:#ffedd5;color:#c2410c;border:1px solid #fed7aa}.badge-risk{background:#fee2e2;color:#b91c1c;border:1px solid #fecaca}.badge-regular{background:#f1f5f9;color:#475569;border:1px solid #e2e8f0}.msh-score-pill{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:24px;padding:0 6px;border-radius:6px;font-weight:700;font-size:12px;box-sizing:border-box}.msh-final-pill{display:inline-flex;align-items:center;justify-content:center;border-radius:6px;font-weight:900;box-sizing:border-box;cursor:help}.msh-final-pill-est{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:22px;padding:0 5px;border-radius:6px;font-weight:700;font-size:11px;background:#f8fafc;color:#64748b;border:1px dashed #cbd5e1;box-sizing:border-box;cursor:help}.msh-ma-profile-compact .mshhlpr-modal-header{padding:12px 14px!important;border-radius:8px!important}.msh-ma-profile-compact .mshhlpr-modal-header h2{font-size:16px!important;line-height:1.25!important}.msh-ma-profile-compact .mshhlpr-grid-2{display:flex!important;flex-direction:column!important;gap:8px!important}.msh-ma-profile-compact .mshhlpr-info-card{padding:10px 12px!important;box-shadow:0 1px 3px rgba(0,0,0,.05)!important;border-radius:8px!important}.msh-ma-profile-compact .mshhlpr-info-title{font-size:12px!important;margin-bottom:6px!important}.msh-ma-profile-compact .mshhlpr-info-row{font-size:11.5px!important;gap:4px!important}@keyframes mshMaBlinkRed{0%,100%{background:#fee2e2}50%{background:#fca5a5}}.msh-ma-mismatch-cell,.msh-ma-table tbody tr:hover td.msh-ma-mismatch-cell{animation:mshMaBlinkRed 1.1s ease-in-out infinite!important;box-shadow:inset 0 0 0 1.5px #ef4444!important}`;
             document.head.appendChild(st);
         }
 
@@ -2587,6 +2809,7 @@ window.initSchoolExplorer = function () {
                         <button class="msh-ma-tab-btn" data-tab="matrix">🏆 Рейтинг и матрица класса</button>
                         <button class="msh-ma-tab-btn" data-tab="parallel">🌐 Срез параллели</button>
                         <button class="msh-ma-tab-btn" data-tab="teachers">👨🏫 Учительский срез</button>
+                        <button class="msh-ma-tab-btn" data-tab="mismatches">❗ Ошибки в итоговых</button>
                     </div>
                     <div id="msh-ma-period-bar" style="display:none;align-items:center;gap:5px;padding:4px 0;flex-wrap:wrap;"></div>
                 </div>
@@ -2667,8 +2890,8 @@ window.initSchoolExplorer = function () {
             chip.classList.add('active');
             selectedParallel = chip.dataset.p;
             updateClassSelectOptions();
-            if (selectedTab === 'parallel') {
-                renderParallelTab();
+            if (selectedTab === 'parallel' || selectedTab === 'mismatches') {
+                renderActiveTab();
             } else if (selectedClassId) {
                 onClassChange();
             } else {
@@ -2708,7 +2931,7 @@ window.initSchoolExplorer = function () {
 
         refreshBtn.onclick = () => {
             if (!selectedClassId) {
-                alert('Пожалуйста, сначала выберите класс в списке!');
+                meshToast('Пожалуйста, сначала выберите класс в списке!', 'warning');
                 return;
             }
             onClassChange(true);
@@ -2724,7 +2947,7 @@ window.initSchoolExplorer = function () {
             if (!clsObj) return;
 
             const inMemory = state.marksCache.get(clsObj.id);
-            if (!forceRefresh && inMemory?.cacheVersion === MARKS_CACHE_VERSION && inMemory?.updatedAt) {
+            if (!forceRefresh && inMemory?.updatedAt) {
                 cacheBadge.innerHTML = `💾 ${inMemory.className}: кэш от ${inMemory.updatedAt}`;
                 cacheBadge.style.color = '#15803d'; cacheBadge.style.background = '#dcfce7'; cacheBadge.style.border = '1px solid #bbf7d0';
             } else {
@@ -2867,6 +3090,10 @@ window.initSchoolExplorer = function () {
                 renderParallelTab();
                 return;
             }
+            if (selectedTab === 'mismatches') {
+                renderMismatchesTab();
+                return;
+            }
             if (!currentAnalytics) {
                 renderNoClassSelected();
                 return;
@@ -2999,7 +3226,7 @@ window.initSchoolExplorer = function () {
                         const midCells = isAllYear
                             ? `${periods.map(p => `<td style="text-align:center;${forPrint ? 'font-weight:bold;' : ''}">${forPrint ? (s.finalsByPeriod?.[p.number] || '—') : renderFinalMarkBadge(s.finalsByPeriod?.[p.number] ?? null, null, p.name, true)}</td>`).join('')}<td style="text-align:center;${forPrint ? 'font-weight:bold;' : ''}">${forPrint ? (s.yearMark || '—') : renderFinalMarkBadge(s.yearMark, s.expectedFinal, 'Год', true)}</td>${!forPrint && hasAnyExam ? `<td style="text-align:center;">${renderFinalMarkBadge(s.examMark, null, 'Экзамен', true)}</td>` : ''}${!forPrint && hasAnyAttestation ? `<td style="text-align:center;">${renderFinalMarkBadge(s.attestationMark, null, 'Итоговая', true)}</td>` : ''}`
                             : `<td style="text-align:center;${forPrint ? 'font-weight:bold;' : ''}">${forPrint ? (s.finalMark ?? (s.expectedFinal ? `≈${s.expectedFinal}` : '—')) : renderFinalMarkBadge(s.finalMark, s.expectedFinal, periodLabel)}</td>`;
-                        return `<tr><td${forPrint ? '' : ' style="font-weight:700;"'}>${forPrint ? `<b>${s.subj}</b>` : s.subj}</td><td${forPrint ? '' : ' style="color:#64748b;"'}>${s.teacher}</td>${avgCell}${midCells}<td style="font-family:'Segoe UI',monospace;font-size:${forPrint ? (isAllYear ? 12 : 12.5) : 13}px;${forPrint ? '' : 'letter-spacing:0.5px;'}">${s.str}</td>${forPrint ? '' : `<td style="color:#64748b;text-align:center;">${s.count}</td>`}</tr>`;
+                        return `<tr><td${forPrint ? '' : ' style="font-weight:700;"'}>${forPrint ? `<b>${s.subj}</b>` : s.subj}</td><td${forPrint ? '' : ' style="color:#64748b;"'}>${s.teacher}</td>${avgCell}${midCells}<td style="font-family:'Segoe UI',monospace;font-size:${forPrint ? (isAllYear ? 12 : 12.5) : 13}px;${forPrint ? '' : 'letter-spacing:0.5px;'}">${forPrint ? (s.strPrintHtml || s.str) : (s.strHtml || s.str)}</td>${forPrint ? '' : `<td style="color:#64748b;text-align:center;">${s.count}</td>`}</tr>`;
                     }).join('');
                     return { head, rows };
                 };
@@ -3009,7 +3236,7 @@ window.initSchoolExplorer = function () {
                     <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 18px;display:flex;align-items:center;justify-content:space-between;gap:14px;box-shadow:0 1px 3px rgba(0,0,0,0.05);flex-shrink:0;">
                         <div style="display:flex;flex-direction:column;gap:5px;">
                             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                <h3 style="margin:0;font-size:17px;color:#1e293b;font-weight:800;">${studentObj.name}</h3>
+                                <h3 style="margin:0;font-size:17px;color:#1e293b;font-weight:800;">${studentObj.name}${renderRepeaterTag(studentObj.id, 12)}</h3>
                                 <span class="mshhlpr-badge" style="background:#f1f5f9;color:#475569;font-weight:700;">${currentCacheData.className}</span>
                                 <span class="mshhlpr-badge" style="background:#ede9fe;color:#7c3aed;font-weight:700;">#${studentObj.rank} в рейтинге</span>
                                 <span class="mshhlpr-badge" style="background:#faf5ff;color:#6d28d9;border:1px solid #ddd6fe;font-weight:700;">🗓️ ${periodLabel}${periodRangeStr}</span>
@@ -3140,6 +3367,7 @@ window.initSchoolExplorer = function () {
                             <div class="msh-ma-chip ${matrixFilter === 'one_two_fours' ? 'active' : ''}" data-f="one_two_fours">🥈 1–2 четверки (${m.oneTwoFoursCount})</div>
                             <div class="msh-ma-chip ${matrixFilter === 'one_two_threes' ? 'active' : ''}" data-f="one_two_threes">⚠️ 1–2 тройки (${m.oneTwoThreesCount})</div>
                             <div class="msh-ma-chip ${matrixFilter === 'risk' ? 'active' : ''}" data-f="risk" title="Ученики со средним баллом < 2.51 или двойкой">🚨 Группа риска (${m.riskCount})</div>
+                            <div class="msh-ma-chip ${matrixFilter === 'mismatch' ? 'active' : ''}" data-f="mismatch" title="Ученики, у которых выставленная оценка не совпадает с ожидаемой">❗ Расхождения (${m.mismatchCount})</div>
                         </div>
 
                         <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
@@ -3215,7 +3443,7 @@ window.initSchoolExplorer = function () {
             function renderRows() {
                 updateMatrixHeaderIcons();
                 const sortedList = getMatrixSortedList();
-                const filtered = sortedList.filter(st => matrixFilter === 'all' || st.category === matrixFilter);
+                const filtered = sortedList.filter(st => matrixFilter === 'all' || (matrixFilter === 'mismatch' ? st.hasMismatch : st.category === matrixFilter));
 
                 if (!filtered.length) {
                     tbody.innerHTML = `<tr><td colspan="${currentAnalytics.subjectOrder.length + 3}" style="text-align:center;color:#94a3b8;padding:24px;font-size:13px;">В выбранной категории нет учеников</td></tr>`;
@@ -3230,22 +3458,14 @@ window.initSchoolExplorer = function () {
                             <td style="font-weight:700;color:#1e293b;position:sticky;left:60px;z-index:15;background:#fff;box-shadow:inset -2px 0 0 #f1f5f9;min-width:180px;box-sizing:border-box;">${st.name}</td>
                             <td style="text-align:center;"><span class="msh-score-pill" style="background:${gpaCol.bg};color:${gpaCol.color};border:1px solid ${gpaCol.border};">${gpaCol.text}</span></td>
                             ${currentAnalytics.subjectOrder.map(sub => {
-                                const sd = st.subjects[sub] || {};
-                                const col = getMarkColor(sd.avg);
-                                if (matrixDisplayMode === 'final') {
-                                    return `<td style="text-align:center;">${renderFinalMarkBadge(sd.finalMark, sd.expectedFinal, periodLabel)}</td>`;
+                                const sd = st.subjects[sub] || {}, col = getMarkColor(sd.avg);
+                                const mm = `${sd.isMismatch ? ' class="msh-ma-mismatch-cell"' : ''}${sd.isMismatch ? ` title="Расхождение: выставлено ${sd.finalMark}, ожидалось ${sd.expectedFinal}"` : ''}`;
+                                if (matrixDisplayMode === 'final') return `<td${mm} style="text-align:center;">${renderFinalMarkBadge(sd.finalMark, sd.expectedFinal, periodLabel)}</td>`;
+                                if (matrixDisplayMode === 'both' && sd.finalMark !== null && sd.finalMark !== undefined) {
+                                    const avgHtml = sd.avg !== null ? `<span class="msh-score-pill" style="background:${col.bg};color:${col.color};border:1px solid ${col.border};font-size:11px;min-width:38px;padding:0 4px;">${col.text}</span>` : '';
+                                    return `<td${mm} style="text-align:center;"><div style="display:inline-flex;align-items:center;justify-content:center;gap:3px;">${avgHtml}${renderFinalMarkBadge(sd.finalMark, sd.expectedFinal, periodLabel, true)}</div></td>`;
                                 }
-                                if (matrixDisplayMode === 'avg') {
-                                    return `<td style="text-align:center;"><span class="msh-score-pill" style="background:${col.bg};color:${col.color};border:1px solid ${col.border};font-size:11.5px;">${col.text}</span></td>`;
-                                }
-                                // Режим 'both': средний балл + выставленная итоговая рядом
-                                if (sd.finalMark !== null && sd.finalMark !== undefined) {
-                                    const avgHtml = sd.avg !== null
-                                        ? `<span class="msh-score-pill" style="background:${col.bg};color:${col.color};border:1px solid ${col.border};font-size:11px;min-width:38px;padding:0 4px;">${col.text}</span>`
-                                        : '';
-                                    return `<td style="text-align:center;"><div style="display:inline-flex;align-items:center;justify-content:center;gap:3px;">${avgHtml}${renderFinalMarkBadge(sd.finalMark, sd.expectedFinal, periodLabel, true)}</div></td>`;
-                                }
-                                return `<td style="text-align:center;"><span class="msh-score-pill" style="background:${col.bg};color:${col.color};border:1px solid ${col.border};font-size:11.5px;">${col.text}</span></td>`;
+                                return `<td${mm} style="text-align:center;"><span class="msh-score-pill" style="background:${col.bg};color:${col.color};border:1px solid ${col.border};font-size:11.5px;">${col.text}</span></td>`;
                             }).join('')}
                         </tr>
                     `;
@@ -3317,31 +3537,59 @@ window.initSchoolExplorer = function () {
             renderRows();
         }
 
+        function resolveParallelContext() {
+            const parNum = (selectedParallel !== 'all' ? selectedParallel : null)
+                || (currentCacheData?.className && String(getClassParallelNum(currentCacheData.className) || ''))
+                || (parallels[0] ? String(parallels[0]) : null);
+            const parClasses = state.classes.filter(c => getClassParallelNum(c.name) === parseInt(parNum, 10));
+            const sample = currentCacheData || parClasses.map(c => state.marksCache.get(c.id)).find(Boolean) || null;
+            if (sample && !selectedPeriod) selectedPeriod = String(detectMeshActivePeriod(sample.periods, sample.marks) || 'all');
+            if (sample) renderPeriodBar(sample);
+            const pObj = sample?.periods?.find(p => String(p.number) === String(selectedPeriod));
+            const activePeriodLabel = (!selectedPeriod || selectedPeriod === 'all') ? 'Весь учебный год' : (pObj ? pObj.name : `${selectedPeriod} период`);
+            return { parNum, parClasses, activePeriodLabel };
+        }
+
+        function getLoadedParallelAnalytics(parClasses) {
+            const loadedList = [];
+            parClasses.forEach(cls => {
+                const cData = state.marksCache.get(cls.id);
+                if (!cData) return;
+                if (!selectedPeriod) selectedPeriod = String(detectMeshActivePeriod(cData.periods, cData.marks) || 'all');
+                loadedList.push({ cls, cData, analytics: processClassAnalytics(cData, selectedPeriod || 'all') });
+            });
+            if (loadedList.length) renderPeriodBar(loadedList[0].cData);
+            return loadedList;
+        }
+
+        async function loadParallelClassesBatch(parClasses, loadBtn, onUpdate, concurrency = 6) {
+            if (!parClasses.length || !loadBtn) return;
+            loadBtn.disabled = true;
+            onUpdate();
+            const origText = loadBtn.innerHTML;
+            let idx = 0, done = 0;
+            try {
+                await Promise.all(Array.from({ length: Math.min(concurrency, parClasses.length) }, async () => {
+                    while (idx < parClasses.length && document.body.contains(loadBtn)) {
+                        const cls = parClasses[idx++];
+                        await loadClassAnalyticsData(cls, false);
+                        if (!document.body.contains(loadBtn)) break;
+                        loadBtn.innerHTML = `<span class="mshhlpr-universal-toggle-text">⏳ Загрузка ${cls.name} (${++done}/${parClasses.length})...</span>`;
+                        onUpdate();
+                    }
+                }));
+            } finally {
+                loadBtn.disabled = false;
+                loadBtn.innerHTML = origText;
+                if (document.body.contains(loadBtn)) onUpdate();
+            }
+        }
+
         // =====================================================================
         // ВКЛАДКА 3: СРЕЗ ПАРАЛЛЕЛИ (Сравнение предметов по классам в периоде)
         // =====================================================================
         async function renderParallelTab() {
-            let parNum = selectedParallel !== 'all' ? selectedParallel : null;
-            if (!parNum && currentCacheData?.className) {
-                const p = getClassParallelNum(currentCacheData.className);
-                if (p) parNum = String(p);
-            }
-            if (!parNum && parallels.length) parNum = String(parallels[0]);
-
-            const parClasses = state.classes.filter(c => getClassParallelNum(c.name) === parseInt(parNum, 10));
-
-            const getSampleCache = () => currentCacheData || parClasses.map(c => state.marksCache.get(c.id)).find(Boolean) || null;
-            const sample = getSampleCache();
-            if (sample && !selectedPeriod) {
-                selectedPeriod = String(detectMeshActivePeriod(sample.periods, sample.marks) || 'all');
-            }
-            if (sample) renderPeriodBar(sample);
-
-            const activePeriodLabel = (() => {
-                if (!selectedPeriod || selectedPeriod === 'all') return 'Весь учебный год';
-                const pObj = sample?.periods?.find(p => String(p.number) === String(selectedPeriod));
-                return pObj ? pObj.name : `${selectedPeriod} период`;
-            })();
+            const { parNum, parClasses, activePeriodLabel } = resolveParallelContext();
 
             bodySlot.innerHTML = `
                 <div style="display:flex;flex-direction:column;height:100%;overflow:hidden;padding:12px 16px;gap:10px;box-sizing:border-box;">
@@ -3381,17 +3629,7 @@ window.initSchoolExplorer = function () {
             const loadAllBtn = bodySlot.querySelector('#msh-load-par-btn');
 
             function updateParallelTables() {
-                const loadedList = [];
-                parClasses.forEach(cls => {
-                    const cData = state.marksCache.get(cls.id);
-                    if (cData && cData.cacheVersion === MARKS_CACHE_VERSION) {
-                        if (!selectedPeriod) selectedPeriod = String(detectMeshActivePeriod(cData.periods, cData.marks) || 'all');
-                        const analytics = processClassAnalytics(cData, selectedPeriod || 'all');
-                        loadedList.push({ cls, cData, analytics });
-                    }
-                });
-
-                if (loadedList.length) renderPeriodBar(loadedList[0].cData);
+                const loadedList = getLoadedParallelAnalytics(parClasses);
 
                 const allSubjs = new Set();
                 loadedList.forEach(item => {
@@ -3451,18 +3689,7 @@ window.initSchoolExplorer = function () {
                 };
             });
 
-            loadAllBtn.onclick = async () => {
-                loadAllBtn.disabled = true;
-                const origText = loadAllBtn.innerHTML;
-                for (let i = 0; i < parClasses.length; i++) {
-                    const cls = parClasses[i];
-                    loadAllBtn.innerHTML = `<span class="mshhlpr-universal-toggle-text">⏳ Загрузка ${cls.name} (${i + 1}/${parClasses.length})...</span>`;
-                    await loadClassAnalyticsData(cls, false);
-                    updateParallelTables();
-                }
-                loadAllBtn.disabled = false;
-                loadAllBtn.innerHTML = origText;
-            };
+            loadAllBtn.onclick = () => loadParallelClassesBatch(parClasses, loadAllBtn, updateParallelTables);
 
             updateParallelTables();
         }
@@ -3624,6 +3851,104 @@ window.initSchoolExplorer = function () {
             };
 
             updateTeachersTable();
+        }
+
+        // =====================================================================
+        // ВКЛАДКА 5: ОШИБКИ В ИТОГОВЫХ (Массовый список расхождений по параллели)
+        // =====================================================================
+        function renderMismatchesTab() {
+            const { parNum, parClasses, activePeriodLabel } = resolveParallelContext();
+
+            bodySlot.innerHTML = `
+                <div style="display:flex;flex-direction:column;height:100%;overflow:hidden;padding:12px 16px;gap:10px;box-sizing:border-box;">
+                    <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;box-shadow:0 1px 3px rgba(0,0,0,0.05);flex-shrink:0;">
+                        <div>
+                            <h3 style="margin:0;font-size:17px;font-weight:800;color:#1e293b;">❗ Ошибки в итоговых: параллель ${parNum} классов <span style="font-size:13px;font-weight:700;color:#7c3aed;background:#faf5ff;border:1px solid #ddd6fe;padding:2px 8px;border-radius:6px;margin-left:6px;">🗓️ ${activePeriodLabel}</span></h3>
+                            <span id="msh-mm-summary" style="font-size:12px;color:#64748b;">Загружено классов: <b>0/${parClasses.length}</b> • Найдено ошибок: <b>0</b></span>
+                        </div>
+                        <button id="msh-load-mm-btn" class="mshhlpr-universal-toggle-btn mshhlpr-compact-toggle" style="background:#7c3aed!important;color:#fff!important;height:32px;padding:0 12px;cursor:pointer;border:none!important;border-radius:6px!important;">
+                            <span class="mshhlpr-universal-toggle-text" style="color:#fff!important;font-weight:700;">⚡ Загрузить данные всей параллели</span>
+                        </button>
+                    </div>
+                    <div style="flex:1;min-height:0;background:#fff;border:1px solid #e2e8f0;border-radius:10px;overflow:auto;position:relative;box-shadow:0 1px 3px rgba(0,0,0,0.05);">
+                        <table class="msh-ma-table" id="msh-mm-tbl">
+                            <thead><tr><th style="width:85px;">Класс</th><th style="min-width:190px;">Ученик</th><th style="min-width:160px;">Предмет</th><th style="min-width:160px;">Учитель</th><th style="text-align:center;">Ср. балл</th><th style="text-align:center;">Ожидалось</th><th style="text-align:center;">Выставлено</th></tr></thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+
+            const tbody = bodySlot.querySelector('#msh-mm-tbl tbody'), summaryEl = bodySlot.querySelector('#msh-mm-summary'), loadAllBtn = bodySlot.querySelector('#msh-load-mm-btn');
+
+            function updateMismatchesTable() {
+                const loadedList = getLoadedParallelAnalytics(parClasses), rows = [];
+                loadedList.forEach(({ cls, analytics }) => {
+                    analytics.studentStats.forEach(st => st.hasMismatch && st.mismatchSubjects.forEach(sub => {
+                        const sd = st.subjects[sub];
+                        const tFio = (sd?.teacher && sd.teacher !== '—') ? sd.teacher : (analytics.subjectStats[sub]?.teacher || '—');
+                        rows.push({ cls, st, sub, sd, tFio });
+                    }));
+                });
+
+                summaryEl.innerHTML = `Загружено классов: <b>${loadedList.length}/${parClasses.length}</b> • Найдено ошибок: <b style="color:${rows.length ? '#dc2626' : '#15803d'};">${rows.length}</b>`;
+                if (loadAllBtn.disabled && !rows.length) {
+                    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:24px;font-size:13px;">⏳ Загружается (загружено ${loadedList.length} из ${parClasses.length}).</td></tr>`;
+                    return;
+                }
+                if (!loadedList.length) {
+                    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:24px;font-size:13px;">Загрузите данные параллели. Нажмите <b>«⚡ Загрузить данные всей параллели»</b>.</td></tr>`;
+                    return;
+                }
+                tbody.innerHTML = rows.length
+                    ? rows.map(({ cls, st, sub, sd, tFio }) => {
+                        const col = getMarkColor(sd.avg);
+                        return `<tr class="msh-mm-row" data-cid="${cls.id}" data-sid="${st.id}" style="cursor:pointer;" title="Нажмите, чтобы открыть карточку ученика"><td style="font-weight:700;color:#475569;">${cls.name}</td><td style="font-weight:700;color:#1e293b;">${st.name}<span class="msh-rep-tag" data-sid="${st.id}">${renderRepeaterTag(st.id, 11)}</span></td><td style="font-weight:600;color:#7c3aed;">${sub}</td><td style="color:#475569;">${tFio}</td><td style="text-align:center;"><span class="msh-score-pill" style="background:${col.bg};color:${col.color};border:1px solid ${col.border};font-size:11.5px;">${col.text}</span></td><td style="text-align:center;"><span class="msh-final-pill-est">≈${sd.expectedFinal}</span></td><td class="msh-ma-mismatch-cell" style="text-align:center;">${renderFinalMarkBadge(sd.finalMark, sd.expectedFinal, activePeriodLabel, true)}</td></tr>`;
+                    }).join('')
+                    : (loadedList.length < parClasses.length
+                        ? `<tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:24px;font-size:13px;">Загрузите данные параллели (загружено ${loadedList.length} из ${parClasses.length}). Нажмите <b>«⚡ Загрузить данные всей параллели»</b>.</td></tr>`
+                        : `<tr><td colspan="7" style="text-align:center;color:#15803d;padding:24px;font-size:13px;font-weight:700;">✅ В параллели ${parNum} расхождений не найдено!</td></tr>`);
+
+                if (rows.length) {
+                    const toCheck = new Map();
+                    rows.forEach(({ cls, st }) => {
+                        const sid = Number(st.id);
+                        if (sid && !state.repeaterCache.has(sid) && !toCheck.has(sid)) {
+                            toCheck.set(sid, getClassParallelNum(cls.name));
+                        }
+                    });
+                    if (toCheck.size) {
+                        const entries = Array.from(toCheck.entries());
+                        let rIdx = 0;
+                        Promise.all(Array.from({ length: Math.min(3, entries.length) }, async () => {
+                            while (rIdx < entries.length && document.body.contains(tbody)) {
+                                const [sid, lvl] = entries[rIdx++];
+                                const res = await checkStudentRepeater(sid, lvl);
+                                if (res.isRepeater && document.body.contains(tbody)) {
+                                    tbody.querySelectorAll(`.msh-rep-tag[data-sid="${sid}"]`).forEach(el => {
+                                        el.innerHTML = `<span style="color:#dc2626;font-weight:700;font-size:11px;margin-left:6px;" title="${res.reason}">Второгодник</span>`;
+                                    });
+                                }
+                            }
+                        }));
+                    }
+                }
+            }
+
+            tbody.onclick = e => {
+                const row = e.target.closest('.msh-mm-row');
+                if (!row) return;
+                selectedClassId = row.dataset.cid;
+                selectedStudentId = row.dataset.sid;
+                updateClassSelectOptions();
+                classSel.value = selectedClassId;
+                selectedTab = 'student';
+                tabBtns.forEach(b => b.classList.toggle('active', b.dataset.tab === 'student'));
+                onClassChange();
+            };
+
+            loadAllBtn.onclick = () => loadParallelClassesBatch(parClasses, loadAllBtn, updateMismatchesTable);
+            updateMismatchesTable();
         }
 
         updateClassSelectOptions();

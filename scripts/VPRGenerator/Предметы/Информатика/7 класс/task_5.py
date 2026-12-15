@@ -10,7 +10,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 5,
     "title": "Логические задачи на соответствие",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["three_persons", "four_persons"]
 }
 
 MALE_PEOPLE = [
@@ -192,11 +193,11 @@ def generate_four_persons():
 
     return None
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     while True:
-        generator_func = random.choice([generate_three_persons, generate_four_persons])
+        generator_func = (generate_three_persons if archetype == "three_persons" else generate_four_persons if archetype == "four_persons" else random.choice([generate_three_persons, generate_four_persons]))
         result = generator_func()
 
         if result is None:

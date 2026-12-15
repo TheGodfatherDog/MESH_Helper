@@ -10,7 +10,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 11,
     "title": "ДЛЯ КОМПА! Исполнитель Черепаха (геометрия и алгоритмы)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["inside", "star", "lines"]
 }
 
 # =============================================================================
@@ -179,14 +180,14 @@ def generate_points_on_lines():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    archetype = random.choices(["inside", "star", "lines"], weights=[0.50, 0.35, 0.15], k=1)[0]
+    chosen = archetype if archetype is not None else (random.choices(["inside", "star", "lines"], weights=[0.50, 0.35, 0.15], k=1)[0])
 
-    if archetype == "inside":
+    if chosen == "inside":
         prompt, answer = generate_points_inside()
-    elif archetype == "star":
+    elif chosen == "star":
         prompt, answer = generate_star_vertices()
     else:
         prompt, answer = generate_points_on_lines()

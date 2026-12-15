@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 5,
     "title": "Логические высказывания (И, ИЛИ, НЕ)",
-    "has_variants": True
+    "has_variants": True,
+    "archetypes": ["word_logic", "number_logic"]
 }
 
 # =============================================================================
@@ -255,10 +256,11 @@ def generate_number_logic():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    if random.random() < 0.90:
+    is_word = (archetype == "word_logic") if archetype is not None else (random.random() < 0.90)
+    if is_word:
         prompt, variants, answer = generate_word_logic()
     else:
         prompt, variants, answer = generate_number_logic()

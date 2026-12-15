@@ -140,7 +140,7 @@ window.initNoHomework = function () {
             const apiBase = getApiBase();
             const auth = typeof getMeshAuthSession === 'function' ? await getMeshAuthSession() : null;
             if (!auth?.token) {
-                alert('Сессионный токен не найден. Обновите страницу и повторите попытку.');
+                meshToast('Сессионный токен не найден. Обновите страницу и повторите попытку.', 'error');
                 return;
             }
 
@@ -177,7 +177,7 @@ window.initNoHomework = function () {
             const lessonIds = items.map(i => i.id).filter(Boolean);
 
             if (!lessonIds.length) {
-                alert('На выбранной неделе уроки не найдены.');
+                meshToast('На выбранной неделе уроки не найдены.', 'info');
                 return;
             }
 
@@ -232,9 +232,9 @@ window.initNoHomework = function () {
             });
 
             if (!targetsToPost.length) {
-                alert(mode === 'past'
+                meshToast(mode === 'past'
                     ? 'На этой неделе нет прошедших уроков без домашнего задания!'
-                    : 'На этой неделе нет уроков, которым нужно выставить «Без ДЗ»!');
+                    : 'На этой неделе нет уроков, которым нужно выставить «Без ДЗ»!', 'info');
                 return;
             }
 
@@ -272,7 +272,7 @@ window.initNoHomework = function () {
         } catch (e) {
             console.log('[МЭШ][noHomework][API] Ошибка выполнения:', { error: e?.message || String(e) });
             if (ui) ui.done(`Ошибка: ${e?.message || e}`, false);
-            else alert(`Ошибка: ${e?.message || e}`);
+            else meshToast(`Ошибка: ${e?.message || e}`, 'error');
         } finally {
             isRunning = false;
         }
@@ -366,7 +366,7 @@ window.initNoHomework = function () {
         btn.innerHTML = '<span class="mshhlpr-universal-toggle-text" style="color:#fff!important;font-weight:700;">🚫 Всем "Нет ДЗ"</span>';
         btn.onclick = e => {
             e.preventDefault(); e.stopPropagation();
-            if (isRunning) return alert('Процесс уже выполняется.');
+            if (isRunning) return meshToast('Процесс уже выполняется.', 'warning');
             showConfirmModal();
         };
         controls.appendChild(btn);

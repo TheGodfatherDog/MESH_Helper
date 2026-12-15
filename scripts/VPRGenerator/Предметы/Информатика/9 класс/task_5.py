@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 5,
     "title": "Анализ и построение алгоритмов для исполнителей (параметр b, Квадратор)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["find_b_lin", "find_b_eq", "build_arith", "build_quad", "digit_ops"]
 }
 
 # =============================================================================
@@ -458,23 +459,23 @@ def generate_digit_operations():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     for _ in range(50):
-        archetype = random.choices(
+        chosen = archetype if archetype is not None else (random.choices(
             ["find_b_lin", "find_b_eq", "build_arith", "build_quad", "digit_ops"],
             weights=[0.30, 0.22, 0.18, 0.15, 0.15],
             k=1
-        )[0]
+        )[0])
 
-        if archetype == "find_b_lin":
+        if chosen == "find_b_lin":
             res = generate_find_b_linear()
-        elif archetype == "find_b_eq":
+        elif chosen == "find_b_eq":
             res = generate_find_b_equation()
-        elif archetype == "build_arith":
+        elif chosen == "build_arith":
             res = generate_build_arithmetic()
-        elif archetype == "build_quad":
+        elif chosen == "build_quad":
             res = generate_build_quadrator()
         else:
             res = generate_digit_operations()

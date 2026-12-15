@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 2,
     "title": "Кодирование и декодирование информации (шифры, Морзе, цепочки)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["spy_unique", "morse", "custom_unique", "repeats", "three_chains", "alphabet_nums"]
 }
 
 # =============================================================================
@@ -505,25 +506,25 @@ def generate_alphabet_numbers():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     while True:
-        archetype = random.choices(
+        chosen = archetype if archetype is not None else (random.choices(
             ["spy_unique", "morse", "custom_unique", "repeats", "three_chains", "alphabet_nums"],
             weights=[0.18, 0.22, 0.23, 0.09, 0.14, 0.14],
             k=1
-        )[0]
+        )[0])
 
-        if archetype == "spy_unique":
+        if chosen == "spy_unique":
             res = generate_spy_no_repeats()
-        elif archetype == "morse":
+        elif chosen == "morse":
             res = generate_morse_radiogram()
-        elif archetype == "custom_unique":
+        elif chosen == "custom_unique":
             res = generate_custom_cipher_unique()
-        elif archetype == "repeats":
+        elif chosen == "repeats":
             res = generate_repeating_letters()
-        elif archetype == "three_chains":
+        elif chosen == "three_chains":
             res = generate_three_chains_one_unique()
         else:
             res = generate_alphabet_numbers()

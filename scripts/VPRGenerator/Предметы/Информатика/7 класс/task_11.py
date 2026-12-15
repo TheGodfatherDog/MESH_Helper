@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 11,
     "title": "Цветовая модель RGB и кодирование цвета",
-    "has_variants": True
+    "has_variants": True,
+    "archetypes": ["code_to_name", "name_to_code"]
 }
 
 # =============================================================================
@@ -103,10 +104,11 @@ def generate_name_to_code():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    if random.random() < 0.50:
+    is_c2n = (archetype == "code_to_name") if archetype is not None else (random.random() < 0.50)
+    if is_c2n:
         prompt, variants, answer = generate_code_to_name()
     else:
         prompt, variants, answer = generate_name_to_code()

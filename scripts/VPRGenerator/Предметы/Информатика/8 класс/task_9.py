@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 9,
     "title": "Анализ программ с ветвлением (Python)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["count_9", "select_5"]
 }
 
 # =============================================================================
@@ -193,12 +194,12 @@ def generate_select_runs():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    archetype = random.choices(["count_9", "select_5"], weights=[0.60, 0.40], k=1)[0]
+    chosen = archetype if archetype is not None else (random.choices(["count_9", "select_5"], weights=[0.60, 0.40], k=1)[0])
 
-    if archetype == "count_9":
+    if chosen == "count_9":
         prompt, answer = generate_count_runs()
     else:
         prompt, answer = generate_select_runs()

@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 6,
     "title": "Декодирование сообщений (азбука Морзе и шифры)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["repeats", "unique_letters", "standard_morse"]
 }
 
 WORDS_UNIQUE = [
@@ -164,10 +165,10 @@ def generate_standard_morse_archetype():
             }
     return None
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
     while True:
-        choice = random.choices(["repeats", "unique_letters", "standard_morse"], weights=[0.25, 0.35, 0.40], k=1)[0]
+        choice = archetype if archetype is not None else (random.choices(["repeats", "unique_letters", "standard_morse"], weights=[0.25, 0.35, 0.40], k=1)[0])
         res = (generate_repeats_archetype() if choice == "repeats"
                else generate_unique_letters_archetype() if choice == "unique_letters"
                else generate_standard_morse_archetype())

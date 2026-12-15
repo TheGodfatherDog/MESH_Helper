@@ -10,7 +10,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 7,
     "title": "Адресация в сети Интернет (IP-адреса, электронная почта, URL)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["ip_frags", "email", "std_url", "reloc_url"]
 }
 
 # =============================================================================
@@ -388,21 +389,21 @@ def generate_relocated_url():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     for _ in range(50):
-        archetype = random.choices(
+        chosen = archetype if archetype is not None else (random.choices(
             ["ip_frags", "email", "std_url", "reloc_url"],
             weights=[0.25, 0.15, 0.40, 0.20],
             k=1
-        )[0]
+        )[0])
 
-        if archetype == "ip_frags":
+        if chosen == "ip_frags":
             res = generate_ip_fragments()
-        elif archetype == "email":
+        elif chosen == "email":
             res = generate_email_address()
-        elif archetype == "std_url":
+        elif chosen == "std_url":
             res = generate_standard_url()
         else:
             res = generate_relocated_url()

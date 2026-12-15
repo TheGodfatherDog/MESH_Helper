@@ -114,7 +114,7 @@
                     const yTop = (tTop + tBot) * 0.5, yBottom = (bTop + bBot) * 0.5;
                     if (yBottom - yTop >= 10) {
                         candidates.push({ xSeed: (x0 + x1) * 0.5, yTop, yBottom, score: trans[idx] + dark[bIdx] * 40 });
-                        y += Math.round(dy * 0.8);
+                        y = Math.max(y, tBot);
                     }
                     break;
                 }
@@ -253,8 +253,19 @@
                 if (bytes[pos] === 0xEB && bytes[pos + 1] === 0x90) {
                     const decoded = window.VPRBarcode.decodeFrameBytes(bytes.slice(pos));
                     if (decoded) {
-                        const yTopPx = botReg.a * w * 0.5 + bTop, yBottomPx = botReg.a * w * 0.5 + botReg.b;
-                        return { decoded, yTopNorm: yTopPx / h, yBottomNorm: yBottomPx / h, yTopPx, yBottomPx };
+                        const barCx = (xLeft + xRight) * 0.5;
+                        const yTopPx = botReg.a * barCx + bTop, yBottomPx = botReg.a * barCx + botReg.b;
+                        return {
+                            decoded,
+                            yTopNorm: yTopPx / h,
+                            yBottomNorm: yBottomPx / h,
+                            yTopPx,
+                            yBottomPx,
+                            barCenterXNorm: barCx / w,
+                            barWidthNorm: (xRight - xLeft) / w,
+                            barHeightNorm: (yBottomPx - yTopPx) / h,
+                            skewDeg: Math.atan(botReg.a) * (180 / Math.PI)
+                        };
                     }
                 }
             }
@@ -285,12 +296,39 @@
                 }
             }
 
+            if (answersHit && !mainHit) {
+                const bandH = Math.max(20, answersHit.yBottomPx - answersHit.yTopPx);
+                const yFrom = Math.max(0, Math.floor(answersHit.yTopPx - Math.max(80, bandH * 4)));
+                const yTo = Math.min(h - 1, Math.ceil(answersHit.yTopPx - 2));
+                if (yTo - yFrom >= 12) {
+                    for (const cand of findStripeCandidates(gray, w, h, yFrom, yTo)) {
+                        const res = tryDecodeCandidate(gray, w, h, cand);
+                        if (res?.decoded?.kind === 'main') { mainHit = res; break; }
+                    }
+                }
+            }
+
             if (mainHit || answersHit) {
+                const ref = mainHit || answersHit;
                 const anchorNorm = answersHit ? answersHit.yBottomNorm : (mainHit.decoded.pageNum === 2 ? mainHit.yBottomNorm : mainHit.yBottomNorm + (mainHit.yBottomNorm - mainHit.yTopNorm) * 1.45);
-                return { found: true, rotDeg, main: mainHit?.decoded || null, answers: answersHit?.decoded || null, anchorBottomNorm: Math.min(0.45, Math.max(0.02, anchorNorm)), previewDataUrl: makeThumbDataUrl(rotCanvas) };
+                return {
+                    found: true,
+                    rotDeg,
+                    main: mainHit?.decoded || null,
+                    answers: answersHit?.decoded || null,
+                    anchorBottomNorm: Math.min(0.45, Math.max(0.02, anchorNorm)),
+                    barGeo: {
+                        centerXNorm: ref.barCenterXNorm,
+                        widthNorm: ref.barWidthNorm,
+                        heightNorm: ref.barHeightNorm,
+                        topNorm: mainHit ? mainHit.yTopNorm : Math.max(0, answersHit.yTopNorm - answersHit.barHeightNorm * 1.45),
+                        skewDeg: Math.max(-12, Math.min(12, ref.skewDeg))
+                    },
+                    previewDataUrl: makeThumbDataUrl(rotCanvas)
+                };
             }
         }
-        return { found: false, rotDeg: 0, main: null, answers: null, anchorBottomNorm: 0.1, previewDataUrl: makeThumbDataUrl(srcCanvas) };
+        return { found: false, rotDeg: 0, main: null, answers: null, anchorBottomNorm: 0.1, barGeo: null, previewDataUrl: makeThumbDataUrl(srcCanvas) };
     }
 
     function makeThumbDataUrl(canvas, maxW = 1200) {
@@ -305,7 +343,7 @@
     // =========================================================================
     // 2. РЕНДЕР КРАСНЫХ ОТВЕТОВ НА ЛЕВОЕ ПОЛЕ И ДИАЛОГ ФАЙЛОВ
     // =========================================================================
-    function renderAnswerLabelPng(answerText, maxWidthPt) {
+    function renderAnswerLabelPng(answerText, maxWidthPt, taskNum = null) {
         const sc = 3, wPx = Math.max(180, Math.round(maxWidthPt * sc)), padX = 6 * sc, padY = 3 * sc;
         const fTitle = Math.round(7.5 * sc), fAns = Math.round(9.5 * sc), lhTitle = Math.round(9.5 * sc), lhAns = Math.round(11.5 * sc);
         const c = document.createElement('canvas'), ctx = c.getContext('2d'), availW = wPx - padX * 2;
@@ -325,7 +363,8 @@
         ctx.textBaseline = 'top';
         ctx.font = `600 ${fTitle}px "Segoe UI", Arial, sans-serif`;
         ctx.fillStyle = '#b91c1c';
-        ctx.fillText('Правильный ответ:', padX, padY);
+        const title = taskNum ? `${taskNum}) Правильный ответ:` : 'Правильный ответ:';
+        ctx.fillText(title, padX, padY, availW);
         ctx.font = `bold ${fAns}px "Segoe UI", Arial, sans-serif`;
         ctx.fillStyle = '#dc2626';
         lines.forEach((ln, idx) => ctx.fillText(ln, padX, padY + lhTitle + idx * lhAns));
@@ -384,7 +423,7 @@
             } else if (pg.manualAssign.mode !== 'skip') unrecognized.push(pg);
         }
 
-        const sideOrder = p => p.found ? p.main.pageNum : ({ front: 1, back: 2 }[p.manualAssign.side] ?? 9);
+        const sideOrder = p => (p.found && p.main) ? p.main.pageNum : ({ front: 1, back: 2 }[p.manualAssign.side] ?? 9);
         const incompleteStudents = new Set();
         groups.forEach(grp => {
             const pNums = grp.pages.map(sideOrder);
@@ -405,8 +444,8 @@
 
     async function processPdfFiles(files) {
         if (!files.length) return;
-        try { await ensureLibsLoaded(); } catch (e) { return alert(e.message); }
-        if (!window.pdfjsLib || !window.PDFLib || !window.JSZip) return alert('Не найдены библиотеки pdf.js / pdf-lib / JSZip в scripts/libs/.');
+        try { await ensureLibsLoaded(); } catch (e) { return meshToast(e.message, 'error'); }
+        if (!window.pdfjsLib || !window.PDFLib || !window.JSZip) return meshToast('Не найдены библиотеки pdf.js / pdf-lib / JSZip в scripts/libs/.', 'error');
 
         document.querySelectorAll('.vpr-scan-overlay').forEach(e => e.remove());
         const ov = document.createElement('div');
@@ -463,7 +502,7 @@
 
         const repaint = () => {
             const st = computeBatchStats(scannedPages, classRoster);
-            const recCnt = scannedPages.filter(p => p.found).length, unrecPages = scannedPages.filter(p => !p.found);
+            const recCnt = scannedPages.filter(p => p.found && p.main).length, unrecPages = scannedPages.filter(p => !(p.found && p.main));
             const skipCnt = unrecPages.filter(p => p.manualAssign.mode === 'skip').length;
             const incCnt = Array.from(st.groups.values()).filter(g => g.isIncomplete).length;
 
@@ -496,7 +535,7 @@
                         return `<div class="vpr-unrec-card ${m.mode === 'assign' ? 'is-assigned' : (m.mode === 'skip' ? 'is-skipped' : '')}">
                             <div class="vpr-unrec-thumb-wrap"><img src="${pg.previewDataUrl}" class="vpr-unrec-thumb" style="transform:rotate(${m.manualRot}deg);" title="Увеличить"><button type="button" class="vpr-mini-btn vpr-rot-btn" data-pg="${pg.id}" style="width:100%;">↻ Повернуть 90°</button></div>
                             <div class="vpr-unrec-controls">
-                                <div class="vpr-unrec-meta">${esc(pg.fileName)} • стр. ${pg.pageNumber}</div>
+                                <div class="vpr-unrec-meta">${esc(pg.fileName)} • стр. ${pg.pageNumber}${pg.answers ? ' • ✓ ответы прочитаны' : ''}</div>
                                 <select class="vpr-unrec-select" data-pg="${pg.id}">${buildOpts(m)}</select>
                                 ${isMan ? `<input type="text" class="vpr-manual-cls" data-pg="${pg.id}" value="${esc(m.className || st.majorityClass)}" placeholder="Класс"><input type="text" class="vpr-manual-stu" data-pg="${pg.id}" value="${esc(m.student)}" placeholder="Фамилия Имя">` : ''}
                                 ${m.mode === 'assign' ? `<select class="vpr-unrec-side" data-pg="${pg.id}"><option value="auto" ${m.side === 'auto' ? 'selected' : ''}>Сторона: Авто (в конец)</option><option value="front" ${m.side === 'front' ? 'selected' : ''}>Лицо (1-я стр.)</option><option value="back" ${m.side === 'back' ? 'selected' : ''}>Оборот (2-я стр.)</option></select>` : ''}
@@ -509,7 +548,7 @@
                     <div class="vpr-scan-section-title"><span>✅ Отсортированные работы (${sortedGroups.length} учен.)</span><span class="vpr-scan-hint">Работы / Класс / Ученик / Дата.pdf</span></div>
                     <div class="vpr-rec-list">${sortedGroups.length ? sortedGroups.map(g => {
                         const ansCnt = g.answersData?.tasks?.length || 0;
-                        const sides = g.pages.map(p => ({ 1: 'Лицо', 2: 'Оборот' }[p.found ? p.main.pageNum : ({ front: 1, back: 2 }[p.manualAssign.side] || 0)] || 'Одностор.')).join(' + ');
+                        const sides = g.pages.map(p => ({ 1: 'Лицо', 2: 'Оборот' }[(p.found && p.main) ? p.main.pageNum : ({ front: 1, back: 2 }[p.manualAssign.side] || 0)] || 'Одностор.')).join(' + ');
                         return `<div class="vpr-rec-row ${g.isIncomplete ? 'is-incomplete' : ''}">
                             <div class="vpr-rec-info">
                                 <div class="vpr-rec-title">${esc(g.className)} • ${esc(g.student)}${g.variantNum ? ` <small>(вар. ${g.variantNum})</small>` : ''}</div>
@@ -520,7 +559,7 @@
                                     <span class="vpr-scan-hint">${esc(g.dateStr)} ${esc(g.timeStr)}.pdf</span>
                                 </div>
                             </div>
-                            <div class="vpr-rec-thumbs">${g.pages.map(p => `<img src="${p.previewDataUrl}" class="vpr-rec-mini" title="Стр. ${p.pageNumber} (${esc(p.fileName)})" style="transform:rotate(${p.found ? 0 : p.manualAssign.manualRot}deg);">`).join('')}</div>
+                            <div class="vpr-rec-thumbs">${g.pages.map(p => `<img src="${p.previewDataUrl}" class="vpr-rec-mini" title="Стр. ${p.pageNumber} (${esc(p.fileName)})" style="transform:rotate(${(p.found && p.main) ? 0 : p.manualAssign.manualRot}deg);">`).join('')}</div>
                         </div>`;
                     }).join('') : '<div class="vpr-scan-hint">Пока нет привязанных работ.</div>'}</div>
                 </div>`;
@@ -565,7 +604,7 @@
         ui.zipBtn.onclick = async () => {
             ui.zipBtn.disabled = true; ui.zipBtn.textContent = '⏳ Сборка PDF и ZIP...';
             try { await buildAndDownloadZip(rawDocs, scannedPages, classRoster, ui); ui.zipBtn.textContent = '✅ Архив скачан!'; }
-            catch (err) { alert('Ошибка сборки архива: ' + err.message); }
+            catch (err) { meshToast('Ошибка сборки архива: ' + err.message, 'error'); }
             finally { setTimeout(() => { ui.zipBtn.disabled = false; ui.zipBtn.textContent = '📦 Скачать .zip архив'; }, 2000); }
         };
 
@@ -576,24 +615,68 @@
     // 4. СБОРКА PDF С ЛЕВЫМ ПОЛЕМ И КРАСНЫМИ ОТВЕТАМИ + УПАКОВКА В ZIP
     // =========================================================================
     async function appendAlignedPageWithAnswers(outDoc, srcPdfDoc, pg, answersForSide) {
-        const totalCw = ((srcPdfDoc.getPage(pg.pageIdx).getRotation().angle || 0) + (pg.found ? pg.rotDeg : pg.manualAssign.manualRot)) % 360;
+        const totalCw = ((srcPdfDoc.getPage(pg.pageIdx).getRotation().angle || 0) + (pg.found ? pg.rotDeg : 0) + ((pg.found && pg.main) ? 0 : pg.manualAssign.manualRot)) % 360;
         const ccw = (360 - totalCw) % 360, [emb] = await outDoc.embedPdf(srcPdfDoc, [pg.pageIdx]);
         const swap = ccw === 90 || ccw === 270, W = swap ? emb.height : emb.width, H = swap ? emb.width : emb.height;
         const hasAns = Array.isArray(answersForSide) && answersForSide.length > 0;
-        const leftM = hasAns ? Math.max(105, Math.round(W * 0.24)) : 0;
+        const canNorm = pg.found && pg.barGeo && (pg.main || pg.manualAssign.manualRot === 0);
 
-        const page = outDoc.addPage([W + leftM, H]);
-        page.drawRectangle({ x: 0, y: 0, width: W + leftM, height: H, color: window.PDFLib.rgb(1, 1, 1) });
-        const pos = { 0: [leftM, 0], 90: [leftM + W, 0], 180: [leftM + W, H], 270: [leftM, H] }[ccw];
-        page.drawPage(emb, { x: pos[0], y: pos[1], rotate: window.PDFLib.degrees(ccw) });
+        let outW = W, outH = H, scale = 1, cropLeft = 0, cropTop = 0;
+        let isA5 = false, sheetH = H, byAnchor = pg.anchorBottomNorm * H;
+        let drawX = 0, drawY = 0, totalCcw = ccw;
+
+        if (canNorm) {
+            const geo = pg.barGeo;
+            const bx = geo.centerXNorm * W, byTop = geo.topNorm * H;
+            const barW = geo.widthNorm * W, barH = Math.max(1, geo.heightNorm * H);
+            isA5 = (barW / barH) < 42;
+            const ptPerMmH = barH / 4.55;
+            const ptPerMm = isA5 ? Math.max(ptPerMmH * 0.80, Math.min(ptPerMmH * 1.15, barW / 134.5)) : ptPerMmH;
+            const sheetW = (isA5 ? 148.5 : 297) * ptPerMm;
+            sheetH = 210 * ptPerMm;
+
+            if (isA5 && (sheetW < W * 0.90 || sheetH < H * 0.90)) {
+                const A4_W = 595.28, A4_H = 841.89;
+                let cropW = Math.min(W, 156 * ptPerMm);
+                let cropH = cropW * (A4_H / A4_W);
+                if (cropH > H) { cropH = H; cropW = cropH * (A4_W / A4_H); }
+                cropLeft = Math.max(0, Math.min(W - cropW, bx - cropW * 0.5));
+                cropTop = Math.max(0, Math.min(H - cropH, byTop - 18 * ptPerMm));
+                outW = A4_W; outH = A4_H; scale = A4_W / cropW;
+            }
+
+            const leftM = hasAns ? Math.max(105, Math.round(outW * 0.24)) : 0;
+            const ux = bx, uy = H - byAnchor;
+            const [ex0, ey0] = ccw === 0 ? [ux, uy] : ccw === 90 ? [uy, W - ux] : ccw === 180 ? [W - ux, H - uy] : [H - uy, ux];
+            const outBarX = leftM + (bx - cropLeft) * scale;
+            const outBarY = outH - (byAnchor - cropTop) * scale;
+            totalCcw = ccw + geo.skewDeg;
+            const rad = (totalCcw * Math.PI) / 180, cos = Math.cos(rad), sin = Math.sin(rad);
+            drawX = outBarX - scale * (ex0 * cos - ey0 * sin);
+            drawY = outBarY - scale * (ex0 * sin + ey0 * cos);
+        }
+
+        const leftM = hasAns ? Math.max(105, Math.round(outW * 0.24)) : 0;
+        const page = outDoc.addPage([outW + leftM, outH]);
+        page.drawRectangle({ x: 0, y: 0, width: outW + leftM, height: outH, color: window.PDFLib.rgb(1, 1, 1) });
+
+        if (canNorm) {
+            page.drawPage(emb, { x: drawX, y: drawY, xScale: scale, yScale: scale, rotate: window.PDFLib.degrees(totalCcw) });
+        } else {
+            const pos = { 0: [leftM, 0], 90: [leftM + W, 0], 180: [leftM + W, H], 270: [leftM, H] }[ccw];
+            page.drawPage(emb, { x: pos[0], y: pos[1], rotate: window.PDFLib.degrees(ccw) });
+        }
 
         if (!hasAns) return;
-        page.drawLine({ start: { x: leftM - 2, y: 12 }, end: { x: leftM - 2, y: H - 12 }, thickness: 0.7, color: window.PDFLib.rgb(0.82, 0.85, 0.89) });
+        if (canNorm && leftM > 0) page.drawRectangle({ x: 0, y: 0, width: leftM, height: outH, color: window.PDFLib.rgb(1, 1, 1) });
+        page.drawLine({ start: { x: leftM - 2, y: 12 }, end: { x: leftM - 2, y: outH - 12 }, thickness: 0.7, color: window.PDFLib.rgb(0.82, 0.85, 0.89) });
 
-        let minTopY = H - 8;
+        const contentH = (canNorm && isA5 ? Math.min(sheetH, H) : outH / scale) * scale;
+        const anchorYOut = (byAnchor - cropTop) * scale;
+        let minTopY = outH - 8;
         for (const t of [...answersForSide].sort((a, b) => a.y7 - b.y7)) {
-            const lbl = renderAnswerLabelPng(t.answer, leftM - 10), png = await outDoc.embedPng(lbl.bytes);
-            let topY = Math.min(minTopY, H - (pg.anchorBottomNorm + t.y7 / 127) * H);
+            const lbl = renderAnswerLabelPng(t.answer, leftM - 10, t.num), png = await outDoc.embedPng(lbl.bytes);
+            let topY = Math.min(minTopY, outH - (anchorYOut + (t.y7 / 127) * contentH));
             if (topY - lbl.heightPt < 6) topY = lbl.heightPt + 6;
             page.drawImage(png, { x: 4, y: topY - lbl.heightPt, width: lbl.widthPt, height: lbl.heightPt });
             minTopY = topY - lbl.heightPt - 4;
@@ -618,7 +701,7 @@
             const outDoc = await window.PDFLib.PDFDocument.create(), ansTasks = grp.answersData?.tasks || [];
             for (const pg of grp.pages) {
                 const side = pg.found && pg.main ? (pg.main.pageNum === 2 ? 1 : 0) : (pg.manualAssign.side === 'back' ? 1 : 0);
-                await appendAlignedPageWithAnswers(outDoc, srcPdfDocs[pg.docIdx], pg, pg.found ? ansTasks.filter(t => (t.pageSide ? 1 : 0) === side) : []);
+                await appendAlignedPageWithAnswers(outDoc, srcPdfDocs[pg.docIdx], pg, (pg.found && (pg.main || pg.manualAssign.manualRot === 0)) ? ansTasks.filter(t => (t.pageSide ? 1 : 0) === side) : []);
             }
             const sameVars = nameVars.get(`${grp.className}__${grp.student}`) || [grp.variantNum], nIdx = sameVars.indexOf(grp.variantNum);
             const stuFolder = nIdx > 0 ? `${sanitizePath(grp.student, 'Ученик')} (${nIdx})` : sanitizePath(grp.student, 'Ученик');

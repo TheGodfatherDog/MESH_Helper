@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 1,
     "title": "Системы счисления (перевод чисел и подсчёт единиц)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["bin_dec", "oct_dec", "hex_dec", "count_ones"]
 }
 
 # =============================================================================
@@ -114,20 +115,20 @@ def generate_count_ones():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    archetype = random.choices(
+    chosen = archetype if archetype is not None else (random.choices(
         ["bin_dec", "oct_dec", "hex_dec", "count_ones"],
         weights=[0.45, 0.25, 0.23, 0.07],
         k=1
-    )[0]
+    )[0])
 
-    if archetype == "bin_dec":
+    if chosen == "bin_dec":
         prompt, answer = generate_bin_dec()
-    elif archetype == "oct_dec":
+    elif chosen == "oct_dec":
         prompt, answer = generate_oct_dec()
-    elif archetype == "hex_dec":
+    elif chosen == "hex_dec":
         prompt, answer = generate_hex_dec()
     else:
         prompt, answer = generate_count_ones()

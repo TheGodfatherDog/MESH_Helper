@@ -8,7 +8,8 @@ if hasattr(sys.stdout, "reconfigure"):
 
 META = {
     "id": 3,
-    "title": "Алгебра логики (наибольшее, наименьшее и количество чисел)"
+    "title": "Алгебра логики (наибольшее, наименьшее и количество чисел)",
+    "archetypes": ["interval_extr", "digits_div", "count_nums", "single_val", "choose_four"]
 }
 
 # =============================================================================
@@ -495,23 +496,23 @@ def generate_choose_from_four():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     while True:
-        archetype = random.choices(
+        chosen = archetype if archetype is not None else (random.choices(
             ["interval_extr", "digits_div", "count_nums", "single_val", "choose_four"],
             weights=[0.30, 0.22, 0.18, 0.15, 0.15],
             k=1
-        )[0]
+        )[0])
 
-        if archetype == "interval_extr":
+        if chosen == "interval_extr":
             res = generate_interval_extremum()
-        elif archetype == "digits_div":
+        elif chosen == "digits_div":
             res = generate_digit_divisibility_extremum()
-        elif archetype == "count_nums":
+        elif chosen == "count_nums":
             res = generate_count_numbers()
-        elif archetype == "single_val":
+        elif chosen == "single_val":
             res = generate_single_value()
         else:
             res = generate_choose_from_four()

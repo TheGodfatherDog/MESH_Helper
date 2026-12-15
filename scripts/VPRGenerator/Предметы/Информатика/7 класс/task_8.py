@@ -10,7 +10,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 8,
     "title": "Алфавитный подход к измерению информации (мощность алфавита)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["direct", "inverse"]
 }
 
 # Допустимые мощности алфавитов N = 2^i
@@ -109,11 +110,12 @@ def generate_inverse():
     prompt = random.choice(phrasings)
     return prompt, str(K)
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     # 85% прямых задач, 15% обратных
-    if random.random() < 0.85:
+    is_direct = (archetype == "direct") if archetype is not None else (random.random() < 0.85)
+    if is_direct:
         prompt, answer = generate_direct()
     else:
         prompt, answer = generate_inverse()

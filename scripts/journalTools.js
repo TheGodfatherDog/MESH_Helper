@@ -35,7 +35,7 @@ window.initJournalTools = function () {
     let cellMarksCache = {}, isMuted = false;
 
     let changesCfg = { isActive: false };
-    let changesState = { groupId: null, loading: false, loaded: false, abortCtrl: null, cellMap: new Map(), lessonCellMap: new Map(), lessonDates: new Map(), statusText: "", lastLogSig: "" };
+    let changesState = { groupId: null, loading: false, loaded: false, logsLoading: false, abortCtrl: null, cellMap: new Map(), cellByLesson: new Map(), lessonCellMap: new Map(), lessonDates: new Map(), statusText: "", lastLogSig: "" };
 
     const getSuperscript = w => (typeof getMeshSup === 'function' ? getMeshSup(w) : `^${w}`);
 
@@ -60,7 +60,7 @@ window.initJournalTools = function () {
     let isFetchingStacked = false;
 
     async function preloadStackedMarks() {
-        if (isFetchingStacked) return;
+        if (isFetchingStacked || isEcJournal()) return;
         const gId = getGroupId();
         const cells = Array.from(document.querySelectorAll('div[data-test-id^="markCell-"]:has(svg), div[data-test-component^="markCell-"]:has(svg)'))
             .filter(c => !(getTestId(c) in cellMarksCache) && /[2-5]/.test(c.textContent));
@@ -75,7 +75,7 @@ window.initJournalTools = function () {
 
             cells.forEach(c => {
                 const id = getTestId(c), [, sId, lId, cfId] = id.match(/markCell-(\d+)_(\d+)(?:_(\d+))?/) || [];
-                const m = (Array.isArray(list) ? list : []).filter(x => !x.deleted_by && String(x.student_profile_id) === sId && String(x.schedule_lesson_id) === lId && (!cfId || String(x.control_form_id) === cfId) && !isNaN(parseInt(x.name)));
+                const m = (Array.isArray(list) ? list : []).filter(x => !x.deleted_by && !x.deleted_at && !(typeof isMeshActivePoint === 'function' && isMeshActivePoint(x)) && String(x.student_profile_id) === sId && String(x.schedule_lesson_id) === lId && (!cfId || String(x.control_form_id) === cfId) && !isNaN(parseInt(x.name)));
                 cellMarksCache[id] = m.length ? m.map(x => ({ val: +x.name, weight: +x.weight || 1 })) : false;
             });
 
@@ -111,7 +111,10 @@ window.initJournalTools = function () {
         return res;
     };
 
-    const getGroupId = () => location.href.match(/\/journal\/(?:[a-zA-Z-]+\/)?(\d+)/)?.[1];
+    const isEcJournal = () => Boolean(window.MeshEcApi?.isEcJournalUrl(location.href));
+    const getGroupId = () => (isEcJournal() ? location.href.match(/\/group\/(\d+)/)?.[1] : null)
+        || location.href.match(/\/journal\/(?:[a-zA-Z-]+\/)?(\d+)/)?.[1]
+        || location.href.match(/\/(?:ec_journal|extracurricular)\/(?:[a-zA-Z-]+\/)?(\d+)/)?.[1];
     
     async function ensureRoundingLoaded(aid) {
         const targetAid = String(aid || lastResolvedAid || '14');
@@ -152,6 +155,8 @@ window.initJournalTools = function () {
         if (lastResolvedAid && lastResolvedAid !== finalAid) {
             classCache = { groupId: null, aid: null, classUnitId: null, className: "", mentorName: "", groupData: null, profiles: [], absentIds: [], isLoaded: false, isLoading: false, promise: null, classLevelId: null };
             mentorResolved.clear();
+            classLoadRetry.forEach(v => clearTimeout(v.timerId));
+            classLoadRetry.clear();
             csCache.clear();
             valState.sig = "";
             schoolRounding = null;
@@ -176,14 +181,31 @@ window.initJournalTools = function () {
         try {
             const h = await getHeaders();
             const targetAid = h.aid;
-            const lvl = classCache.classLevelId || classCache.profiles.find(p => p.classLevelId)?.classLevelId;
-            if (!lvl) return classCache.absentIds || [];
-
             const dt = new Date();
             const y = dt.getMonth() >= 8 ? dt.getFullYear() : dt.getFullYear() - 1;
             const todayRu = `${String(dt.getDate()).padStart(2, '0')}.${String(dt.getMonth() + 1).padStart(2, '0')}.${dt.getFullYear()}`;
             const todayIso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
             const isToday = dStr => (dStr === todayRu || dStr === todayIso);
+
+            if (isEcJournal() && window.MeshEcApi) {
+                const [ecAtt, todayEcLessons] = await Promise.all([
+                    window.MeshEcApi.fetchAttendances({ apiBase: getApiBase(), ecGroupId: groupId, dateFrom: todayIso, dateTo: todayIso, headers: h }).catch(() => []),
+                    window.MeshEcApi.loadSchedule({ apiBase: getApiBase(), aid: targetAid, from: todayIso, to: todayIso, headers: h }).catch(() => [])
+                ]);
+                const todayItemIds = new Set(
+                    (Array.isArray(todayEcLessons) ? todayEcLessons : [])
+                        .filter(l => !l.group_id || String(l.group_id) === String(groupId))
+                        .map(l => Number(l.id))
+                        .filter(Boolean)
+                );
+                classCache.absentIds = (Array.isArray(ecAtt) ? ecAtt : [])
+                    .filter(i => (i.ec_schedule_item_id && todayItemIds.has(Number(i.ec_schedule_item_id))) || (i.date && isToday(i.date)))
+                    .map(i => String(i.student_profile_id));
+                return classCache.absentIds;
+            }
+
+            const lvl = classCache.classLevelId || classCache.profiles.find(p => p.classLevelId)?.classLevelId;
+            if (!lvl) return classCache.absentIds || [];
 
             const attRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/attendances?group_ids=${groupId}&class_level_id=${lvl}&academic_year_id=${targetAid}&start_at=01.09.${y}&stop_at=31.08.${y + 1}&page=1&per_page=1000`, {
                 headers: { ...h, "aid": targetAid, "x-mes-subsystem": "journalw" }
@@ -204,6 +226,8 @@ window.initJournalTools = function () {
     }
 
     // --- ФОНОВАЯ ЗАГРУЗКА КЛАССА ---
+    const classLoadRetry = new Map();
+
     async function ensureClassLoaded(groupId) {
         if (!groupId) return;
         if (classCache.groupId === groupId && classCache.isLoading && classCache.promise) {
@@ -212,18 +236,33 @@ window.initJournalTools = function () {
         if (classCache.groupId === groupId && classCache.isLoaded && classCache.aid === lastResolvedAid) {
             return;
         }
+        const retryInfo = classLoadRetry.get(groupId);
+        if (retryInfo && (Date.now() < retryInfo.nextRetryAt || retryInfo.attempts >= 3)) {
+            return;
+        }
 
         classCache = { groupId, aid: lastResolvedAid, classUnitId: null, className: "", mentorName: (classCache.groupId === groupId ? classCache.mentorName : ""), groupData: null, profiles: [], absentIds: [], isLoaded: false, isLoading: true, promise: null, classLevelId: null };
 
         classCache.promise = (async () => {
+            let fetchFailed = false;
             try {
                 const h = await getHeaders();
                 classCache.aid = h.aid;
-                ensureRoundingLoaded(h.aid).then(() => highlights()).catch(() => {});
+                const ecMode = isEcJournal();
+                if (!ecMode) ensureRoundingLoaded(h.aid).then(() => highlights()).catch(() => {});
 
-                const d = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } })).json();
+                let d = null;
+                if (ecMode && window.MeshEcApi) {
+                    d = await window.MeshEcApi.fetchGroupById({ apiBase: getApiBase(), groupId, headers: h });
+                } else {
+                    const gRes = await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups/${groupId}`, { headers: { ...h, "x-mes-subsystem": "journalw" } });
+                    if (gRes.ok) d = await gRes.json();
+                    else if (window.MeshEcApi) d = await window.MeshEcApi.fetchGroupById({ apiBase: getApiBase(), groupId, headers: h });
+                    if (!d) fetchFailed = true;
+                }
+                d = d || {};
                 classCache.groupData = d;
-                classCache.classUnitId = d.class_unit_id || d.class_unit?.id || null;
+                classCache.classUnitId = d.class_unit_id || d.class_unit?.id || d.class_unit_ids?.[0] || null;
                 classCache.className = d.class_unit_name || d.name || "";
 
                 const rawList = [];
@@ -238,6 +277,8 @@ window.initJournalTools = function () {
                             const json = await res.json();
                             const arr = Array.isArray(json) ? json : (json?.student_profiles || json?.data || []);
                             rawList.push(...arr);
+                        } else {
+                            fetchFailed = true;
                         }
                     }
                 } else {
@@ -248,15 +289,21 @@ window.initJournalTools = function () {
                         const archList = await archRes.json();
                         const arr = Array.isArray(archList) ? archList : (archList?.student_profiles || archList?.data || []);
                         rawList.push(...arr);
+                    } else {
+                        fetchFailed = true;
                     }
                 }
+
+                if (!d.id && rawList.length === 0) fetchFailed = true;
 
                 console.log('[МЭШ][journalTools][API] Пакетная загрузка профилей класса (1 запрос вместо N):', { groupId, count: rawList.length });
 
                 const profs = rawList.map(pData => {
                     const p = pData.user || pData.person || pData;
                     if (!classCache.classUnitId && pData?.class_unit?.id) classCache.classUnitId = pData.class_unit.id;
-                    if (!classCache.className && pData?.class_unit?.name) classCache.className = pData.class_unit.name;
+                    if ((!classCache.className || (ecMode && d.class_unit_ids?.length === 1)) && pData?.class_unit?.name) {
+                        classCache.className = pData.class_unit.name;
+                    }
                     if (!classCache.mentorName) {
                         const m = findMentorInList(pData.mentors)
                             || findMentorInList(pData.class_unit?.mentors)
@@ -278,16 +325,38 @@ window.initJournalTools = function () {
                 classCache.profiles = profs;
                 classCache.absentIds = [];
 
-                const lvl = profs.find(p => p.classLevelId)?.classLevelId || d.class_level_id;
+                const lvl = profs.find(p => p.classLevelId)?.classLevelId || d.class_level_id || d.class_level_ids?.[0];
                 classCache.classLevelId = lvl;
-                if (lvl) {
+                if (lvl || ecMode) {
                     await fetchTodayAttendances(groupId);
                 }
-                classCache.isLoaded = true;
+
+                if (!fetchFailed) {
+                    const prev = classLoadRetry.get(groupId);
+                    if (prev?.timerId) clearTimeout(prev.timerId);
+                    classLoadRetry.delete(groupId);
+                    classCache.isLoaded = true;
+                }
             } catch (e) {
+                fetchFailed = true;
                 logCL('Ошибка списков:', e?.message || e);
-                classCache.isLoaded = true;
             } finally {
+                if (fetchFailed) {
+                    const prev = classLoadRetry.get(groupId);
+                    if (prev?.timerId) clearTimeout(prev.timerId);
+                    const attempts = (prev?.attempts || 0) + 1;
+                    if (attempts >= 3) {
+                        classLoadRetry.delete(groupId);
+                        classCache.isLoaded = true;
+                    } else {
+                        const delay = attempts === 1 ? 1200 : 3000;
+                        const timerId = setTimeout(() => {
+                            if (getGroupId() === groupId) syncJournalUi(groupId);
+                        }, delay);
+                        classLoadRetry.set(groupId, { attempts, nextRetryAt: Date.now() + delay, timerId });
+                        classCache.isLoaded = false;
+                    }
+                }
                 classCache.isLoading = false;
             }
         })();
@@ -296,6 +365,69 @@ window.initJournalTools = function () {
     }
 
     // --- 1. ПАНЕЛЬ UI И АДАПТИВНЫЙ САЙДБАР ---
+    let sbGeoRaf = 0;
+    const sbObserved = new WeakSet();
+    const sbResizeObs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSidebarGeometry()) : null;
+
+    const getJournalBoard = () => document.querySelector('.GMR0YmfCRS7L64NE4EFF')
+        || (isEcJournal() ? document.querySelector('main[class*="JR_Journal--"], [class*="JR_Journal--"]') : null);
+
+    function syncSidebarGeometry() {
+        const board = getJournalBoard();
+        const sidebar = document.getElementById('mshhlpr-journal-sidebar');
+        if (!board || !sidebar || sidebar.classList.contains('mshhlpr-sidebar-collapsed')) return;
+
+        const baseW = Math.round(Math.min(270, Math.max(225, window.innerWidth * 0.16)));
+        const basePad = `${baseW + 24}px`;
+        if (board.style.getPropertyValue('--msh-sb-pad') !== basePad) board.style.setProperty('--msh-sb-pad', basePad);
+
+        const boardRect = board.getBoundingClientRect();
+        let maxLeftRight = 0;
+        for (const child of board.children) {
+            if (child === sidebar) continue;
+            const r = child.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0 && r.right > maxLeftRight) maxLeftRight = r.right;
+        }
+
+        const availableW = maxLeftRight > boardRect.left + 50 ? Math.floor(boardRect.right - maxLeftRight - 31) : baseW;
+        const maxW = Math.max(baseW, Math.min(availableW, 640));
+
+        let neededW = baseW;
+        const csBody = document.getElementById('msh-cs-b');
+        if (csBody && csBody.style.display !== 'none') {
+            sidebar.querySelectorAll('.msh-cs-sub-text').forEach(el => {
+                const spanW = Math.ceil(el.getBoundingClientRect().width);
+                const roomW = Math.ceil(el.closest('.msh-cs-row-top')?.querySelector('.msh-cs-room')?.getBoundingClientRect().width || 0);
+                const rowNeed = spanW + roomW + 90;
+                if (rowNeed > neededW) neededW = rowNeed;
+            });
+        }
+
+        const targetW = `${Math.max(baseW, Math.min(neededW, maxW))}px`;
+        const boardTop = Math.max(0, boardRect.top);
+        const maxH = `${Math.max(240, Math.floor(Math.min(boardRect.height - 24, window.innerHeight - boardTop - 28)))}px`;
+
+        const widthChanged = sidebar.style.getPropertyValue('--msh-sb-w') !== targetW;
+        if (widthChanged) sidebar.style.setProperty('--msh-sb-w', targetW);
+        if (sidebar.style.getPropertyValue('--msh-sb-max-h') !== maxH) sidebar.style.setProperty('--msh-sb-max-h', maxH);
+
+        if (widthChanged) {
+            const el = document.getElementById('mshhlpr-mentor-name');
+            if (el?.parentElement) {
+                let maxW = el.parentElement.clientWidth - 24, size = 16; el.style.fontSize = size + 'px';
+                while (el.scrollWidth > maxW && size > 10) el.style.fontSize = (size -= 0.5) + 'px';
+            }
+        }
+    }
+
+    function scheduleSidebarGeometry() {
+        if (sbGeoRaf) return;
+        sbGeoRaf = requestAnimationFrame(() => {
+            sbGeoRaf = 0;
+            syncSidebarGeometry();
+        });
+    }
+
     function modalWindows() {
         const autoFitText = el => {
             if (!el?.parentElement) return;
@@ -303,8 +435,9 @@ window.initJournalTools = function () {
             while (el.scrollWidth > maxW && size > 10) el.style.fontSize = (size -= 0.5) + 'px';
         };
 
-        const board = document.querySelector('.GMR0YmfCRS7L64NE4EFF');
+        const board = getJournalBoard();
         if (!board) return null;
+        board.classList.add('mshhlpr-journal-board');
         if (getComputedStyle(board).position === 'static') board.style.position = 'relative';
 
         // 🎯 ТОЧЕЧНЫЙ ФИКС СКРОЛЛА, СВОРАЧИВАНИЯ И ДИНАМИЧЕСКОЙ ШИРИНЫ
@@ -312,9 +445,9 @@ window.initJournalTools = function () {
             const fix = document.createElement('style');
             fix.id = 'mshhlpr-sidebar-scroll-fix';
             fix.textContent = `
-                .GMR0YmfCRS7L64NE4EFF.mshhlpr-has-sidebar-expanded{min-height:calc(100vh - 140px)!important;padding-right:var(--msh-sb-pad,clamp(245px,20vw,340px))!important;transition:padding-right .25s cubic-bezier(.4,0,.2,1)!important}
-                .GMR0YmfCRS7L64NE4EFF.mshhlpr-has-sidebar-collapsed{padding-right:0!important}
-                #mshhlpr-journal-sidebar.mshhlpr-sidebar-expanded{width:var(--msh-sb-w,clamp(230px,19vw,320px))!important;max-height:min(calc(100% - 20px),calc(100vh - 145px))!important;display:flex!important;flex-direction:column!important;border-radius:14px!important}
+                .mshhlpr-journal-board.mshhlpr-has-sidebar-expanded{min-height:calc(100vh - 140px)!important;padding-right:var(--msh-sb-pad,clamp(245px,20vw,340px))!important;transition:padding-right .25s cubic-bezier(.4,0,.2,1)!important}
+                .mshhlpr-journal-board.mshhlpr-has-sidebar-collapsed{padding-right:0!important}
+                #mshhlpr-journal-sidebar.mshhlpr-sidebar-expanded{width:var(--msh-sb-w,clamp(230px,19vw,320px))!important;height:auto!important;max-height:var(--msh-sb-max-h,calc(100vh - 155px))!important;display:flex!important;flex-direction:column!important;border-radius:14px!important}
                 #mshhlpr-journal-sidebar.mshhlpr-sidebar-expanded #mshhlpr-sidebar-expanded-content{height:100%!important;max-height:100%!important;min-height:0!important;display:flex!important;flex-direction:column!important;overflow:hidden!important}
                 #mshhlpr-journal-sidebar.mshhlpr-sidebar-expanded #mshhlpr-sidebar-collapsed-content{display:none!important}
                 #mshhlpr-journal-sidebar.mshhlpr-sidebar-collapsed{width:44px!important;height:44px!important;min-height:44px!important;max-height:44px!important;border-radius:50%!important;cursor:pointer!important;overflow:hidden!important;padding:0!important}
@@ -326,9 +459,10 @@ window.initJournalTools = function () {
                 @media (max-height:860px){#mshhlpr-journal-sidebar #mshhlpr-sidebar-header{padding:6px 12px!important;min-height:28px!important;height:28px!important}#mshhlpr-journal-sidebar #mshhlpr-sidebar-body{padding:8px 10px!important;gap:6px!important}#mshhlpr-journal-sidebar #mshhlpr-mentor-widget{padding:6px 10px!important}#mshhlpr-journal-sidebar .msh-widget-title{margin-bottom:2px!important}#mshhlpr-journal-sidebar #mshhlpr-tools-widget button{padding:4px 8px!important}#mshhlpr-journal-sidebar #mesh-validator-ui,#mshhlpr-journal-sidebar #mesh-changes-ui,#mshhlpr-journal-sidebar #msh-cs-w{margin-top:4px!important;padding-top:6px!important}}
                 .msh-cs-table{width:100%!important;table-layout:fixed!important;border-collapse:collapse!important;font-size:11px!important;line-height:1.15!important}
                 .msh-cs-table td{vertical-align:top!important;box-sizing:border-box!important}
-                .msh-cs-col-num{width:16px!important;padding:2px!important;text-align:left!important;font-weight:800!important;color:#475569!important;white-space:nowrap!important}
-                .msh-cs-col-time{width:34px!important;padding:2px 3px 2px 0!important;text-align:left!important;font-size:9.5px!important;color:#64748b!important;font-family:monospace!important;white-space:nowrap!important;letter-spacing:-.3px!important}
-                .msh-cs-col-info{width:auto!important;padding:2px 2px 2px 0!important;overflow:hidden!important}
+                .msh-cs-table tr:not(:last-child) td{border-bottom:1px solid #cbd5e1!important}
+                .msh-cs-col-num{width:16px!important;padding:4px 2px!important;text-align:left!important;font-weight:800!important;color:#475569!important;white-space:nowrap!important}
+                .msh-cs-col-time{width:34px!important;padding:4px 3px 4px 0!important;text-align:left!important;font-size:9.5px!important;color:#64748b!important;font-family:monospace!important;white-space:nowrap!important;letter-spacing:-.3px!important}
+                .msh-cs-col-info{width:auto!important;padding:4px 2px 4px 0!important;overflow:hidden!important}
                 .msh-cs-row-top{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:4px!important;width:100%!important;min-width:0!important}
                 .msh-cs-sub-wrap{flex:1 1 0%!important;min-width:0!important;overflow:hidden!important;white-space:nowrap!important;text-overflow:ellipsis!important;font-weight:700!important;color:#1e293b!important}
                 .msh-cs-sub-text{display:inline!important}
@@ -336,6 +470,14 @@ window.initJournalTools = function () {
                 .msh-cs-sub-wrap.msh-is-scrolling{text-overflow:clip!important}
                 .msh-cs-sub-wrap.msh-is-scrolling .msh-cs-sub-text{display:inline-block!important;animation:mshCsMarquee var(--msh-marquee-dur,2.5s) ease-in-out infinite alternate!important}
                 .msh-cs-room{flex:0 0 auto!important;font-size:9px!important;font-weight:700!important;background:#f1f5f9!important;border:1px solid #cbd5e1!important;padding:0 3px!important;border-radius:3px!important;white-space:nowrap!important;color:#334155!important}
+                .msh-cs-date-btn{display:inline-flex!important;align-items:center!important;color:#2563eb!important;text-decoration:underline!important;text-underline-offset:2px!important;padding:0 2px!important;border-radius:3px!important;cursor:pointer!important}
+                .msh-cs-date-btn:hover{background:#eff6ff!important}
+                .msh-cs-days{display:none!important;grid-template-columns:repeat(7,1fr)!important;gap:2px!important;margin-top:5px!important;padding:3px!important;background:#f8fafc!important;border:1px solid #e2e8f0!important;border-radius:6px!important}
+                .msh-cs-days.open{display:grid!important}
+                .msh-cs-day{display:flex!important;flex-direction:column!important;align-items:center!important;padding:3px 1px!important;border:1px solid transparent!important;border-radius:4px!important;background:transparent!important;cursor:pointer!important;font-size:9.5px!important;line-height:1.15!important;color:#334155!important}
+                .msh-cs-day:hover{background:#e2e8f0!important}
+                .msh-cs-day.is-today{border-color:#2e7d32!important;color:#2e7d32!important;font-weight:700!important}
+                .msh-cs-day.is-selected{background:#2563eb!important;border-color:#2563eb!important;color:#fff!important;font-weight:700!important}
             `;
             document.head.appendChild(fix);
         }
@@ -353,6 +495,7 @@ window.initJournalTools = function () {
 
             el.classList.add('mshhlpr-sidebar-transition'); 
             sessionStorage.setItem('mshhlpr_sidebar_collapsed', collapse);
+            if (!collapse) scheduleSidebarGeometry();
         };
 
         let sidebar = document.getElementById('mshhlpr-journal-sidebar');
@@ -397,6 +540,18 @@ window.initJournalTools = function () {
         const isCollapsedNow = sidebar.classList.contains('mshhlpr-sidebar-collapsed');
         board.classList.toggle('mshhlpr-has-sidebar-expanded', !isCollapsedNow);
         board.classList.toggle('mshhlpr-has-sidebar-collapsed', isCollapsedNow);
+
+        if (sbResizeObs) {
+            if (!sbObserved.has(board)) { sbObserved.add(board); sbResizeObs.observe(board); }
+            for (const child of board.children) {
+                if (child !== sidebar && !sbObserved.has(child)) { sbObserved.add(child); sbResizeObs.observe(child); }
+            }
+        }
+        if (!window.__mshSbResizeBind) {
+            window.__mshSbResizeBind = true;
+            window.addEventListener('resize', scheduleSidebarGeometry);
+        }
+        scheduleSidebarGeometry();
 
         return { body: document.getElementById('mshhlpr-sidebar-body'), autoFitText };
     }
@@ -523,12 +678,15 @@ window.initJournalTools = function () {
         if (mentorLoading.has(groupId)) return;
 
         // Если для этой группы классрук уже был определен (или отработал fallback)
-        if (lastGroupId === groupId && mentorResolved.has(groupId)) {
+        if (mentorResolved.has(groupId)) {
             const cachedName = mentorResolved.get(groupId);
             const nameEl = el.querySelector('#mshhlpr-mentor-name');
-            if (!nameEl && el.innerHTML.includes('Загрузка...')) {
+            if (!nameEl || nameEl.textContent !== cachedName) {
                 const cName = classCache.className || "?";
                 el.innerHTML = `<div style="font-size:10px;color:#2e7d32;font-weight:700;margin-bottom:4px">Класс ${cName}</div><span id="mshhlpr-mentor-name" style="font-size:13px;font-weight:700;color:#333" title="${cachedName}">${cachedName}</span>`;
+                if (document.getElementById('mshhlpr-journal-sidebar')?.classList.contains('mshhlpr-sidebar-expanded')) {
+                    requestAnimationFrame(() => autoFit(document.getElementById('mshhlpr-mentor-name')));
+                }
             }
             return;
         }
@@ -538,6 +696,11 @@ window.initJournalTools = function () {
 
         try {
             await ensureClassLoaded(groupId);
+            const curEl = document.getElementById('mshhlpr-mentor-content');
+            if (getGroupId() !== groupId || !curEl) return;
+
+            if (!classCache.isLoaded) return;
+
             unitId = classCache.classUnitId;
             className = classCache.className || "?";
             mentorName = (classCache.mentorName && !/не назначен|^—$/i.test(classCache.mentorName))
@@ -555,17 +718,19 @@ window.initJournalTools = function () {
             mentorResolved.set(groupId, mentorName);
             lastGroupId = groupId;
 
-            el.innerHTML = `<div style="font-size:10px;color:#2e7d32;font-weight:700;margin-bottom:4px">Класс ${className}</div><span id="mshhlpr-mentor-name" style="font-size:13px;font-weight:700;color:#333" title="${mentorName}">${mentorName}</span>`;
+            curEl.innerHTML = `<div style="font-size:10px;color:#2e7d32;font-weight:700;margin-bottom:4px">Класс ${className}</div><span id="mshhlpr-mentor-name" style="font-size:13px;font-weight:700;color:#333" title="${mentorName}">${mentorName}</span>`;
             if (document.getElementById('mshhlpr-journal-sidebar')?.classList.contains('mshhlpr-sidebar-expanded')) {
                 requestAnimationFrame(() => autoFit(document.getElementById('mshhlpr-mentor-name')));
             }
         } catch (e) {
             console.log('[МЭШ][journalTools][getMentor][API] Сбой при получении данных классрука:', e?.message || e);
+            const curEl = document.getElementById('mshhlpr-mentor-content');
+            if (getGroupId() !== groupId || !curEl) return;
             mentorName = "Не назначен";
-            mentorResolved.set(groupId, mentorName);
+            if (classCache.isLoaded) mentorResolved.set(groupId, mentorName);
             lastGroupId = groupId;
 
-            el.innerHTML = `<div style="font-size:10px;color:#2e7d32;font-weight:700;margin-bottom:4px">Класс ${className}</div><span id="mshhlpr-mentor-name" style="font-size:13px;font-weight:700;color:#333" title="${mentorName}">${mentorName}</span>`;
+            curEl.innerHTML = `<div style="font-size:10px;color:#2e7d32;font-weight:700;margin-bottom:4px">Класс ${className}</div><span id="mshhlpr-mentor-name" style="font-size:13px;font-weight:700;color:#333" title="${mentorName}">${mentorName}</span>`;
         } finally {
             mentorLoading.delete(groupId);
         }
@@ -580,7 +745,7 @@ window.initJournalTools = function () {
         }
 
         async function openListsModal() {
-            if (!classCache.isLoaded) return alert('Списки загружаются, подождите пару секунд...');
+            if (!classCache.isLoaded) return meshToast('Списки загружаются, подождите пару секунд...', 'info');
 
             const { ov } = createModal('420px', `
                 <div class="mshhlpr-modal-header"><span>👥 Списки класса</span><button class="mshhlpr-modal-close">×</button></div>
@@ -621,7 +786,7 @@ window.initJournalTools = function () {
         }
 
         async function russianRoulette() {
-            if (!classCache.isLoaded) return alert('Списки загружаются...');
+            if (!classCache.isLoaded) return meshToast('Списки загружаются...', 'info');
             const KEY = `mesh_roulette_${classCache.groupId}`;
             const past = JSON.parse(sessionStorage.getItem(KEY) || '[]');
             const recent = past.filter(w => Date.now() - w.time < 2400000).map(w => String(w.id));
@@ -1068,10 +1233,30 @@ window.initJournalTools = function () {
         const b = document.getElementById('msh-af-btn');
         if(b) { b.className = 'mshhlpr-btn-danger'; b.style.cssText = 'width:100%;justify-content:center;padding:6px;border:none;border-radius:6px;font-weight:700;cursor:pointer;font-size:12px'; b.textContent = '⏹️ Остановить'; b.onclick = () => { valState.abort = true; b.textContent = '⏳ Остановка...'; b.disabled = true; }; }
         
+        const activePointStudents = new Set();
+        const gIdAf = getGroupId();
+        if (gIdAf && hdrAf) {
+            try {
+                const mRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/marks?group_ids=${gIdAf}&with_non_numeric_entries=true&per_page=1000&page=1`, { headers: { ...hdrAf, "x-mes-subsystem": "journalw" } });
+                if (mRes.ok) {
+                    const mRaw = await mRes.json();
+                    const mList = Array.isArray(mRaw) ? mRaw : (mRaw?.marks || mRaw?.data || []);
+                    mList.forEach(m => {
+                        if (!m.deleted_by && !m.deleted_at && typeof isMeshActivePoint === 'function' && isMeshActivePoint(m)) {
+                            activePointStudents.add(String(m.student_profile_id));
+                        }
+                    });
+                }
+            } catch (e) {}
+        }
+
         let sC=0, skC=0, eC=0;
         for(const r of document.querySelectorAll('.f0eMcueVzidF1N9SAffu')) {
             if(valState.abort) break;
             const nEl = r.querySelector('td span[title]'); if(!nEl) continue;
+            const mcEl = r.querySelector('div[data-test-id^="markCell-"], div[data-test-component^="markCell-"]');
+            const stId = mcEl ? getTestId(mcEl).match(/markCell-(\d+)_/)?.[1] : null;
+            if (stId && activePointStudents.has(String(stId))) { skC++; continue; }
             const d = analyzeStudentRow(r, isFinals);
             const skip = isFinals ? d.missingPeriod : (valCfg.minMarks > 0 && nEl.closest('div')?.classList.contains('mshhlpr-bg-error'));
             const exp = isFinals ? d.expectedYr : d.expected, cur = isFinals ? d.yrV : d.cur, tCell = isFinals ? d.yrC : d.fc;
@@ -1081,7 +1266,7 @@ window.initJournalTools = function () {
             try { await emulate(tCell, exp); sC++; } catch(e) { eC++; }
         }
         valState.running = false; injectAutoFillBtn(isFinals);
-        if(valState.abort) alert(`Остановлено!\nУспешно: ${sC}\nПропуск: ${skC}\nОшибок: ${eC}`); else alert(`Готово!\nУспешно: ${sC}\nПропуск: ${skC}\nОшибок: ${eC}\n(рекомендуется обновить страницу)`);
+        if(valState.abort) meshToast(`Остановлено!\nУспешно: ${sC}\nПропуск: ${skC}\nОшибок: ${eC}`, 'warning', { duration: 6000 }); else meshToast(`Готово!\nУспешно: ${sC}\nПропуск: ${skC}\nОшибок: ${eC}\n(рекомендуется обновить страницу)`, 'success', { duration: 6000 });
     }
     
     async function emulate(cell, m) {
@@ -1180,8 +1365,10 @@ window.initJournalTools = function () {
             if (r.ok) {
                 const t = await r.json();
                 const fio = (t.name || `${t.user?.last_name || ''} ${t.user?.first_name || ''} ${t.user?.middle_name || ''}`).trim();
-                if (fio) { schoolCatalogCache.teacherMap.set(numId, fio); return fio; }
+                schoolCatalogCache.teacherMap.set(numId, fio);
+                return fio;
             }
+            if (!signal?.aborted) schoolCatalogCache.teacherMap.set(numId, '');
         } catch (e) {}
         return '';
     }
@@ -1189,6 +1376,13 @@ window.initJournalTools = function () {
     function pushChangeEntry(map, key, entry) {
         if (!key) return;
         const list = map.get(key) || (map.set(key, []), map.get(key));
+        if (map === changesState.cellMap) {
+            const m = key.match(/^markCell-(\d+_\d+)_/);
+            if (m) {
+                const set = changesState.cellByLesson.get(m[1]) || (changesState.cellByLesson.set(m[1], new Set()), changesState.cellByLesson.get(m[1]));
+                set.add(key);
+            }
+        }
         if (entry.markId && entry.fromLog) {
             const apiIdx = list.findIndex(x => x.markId === entry.markId && x.fromApi);
             if (apiIdx !== -1) list.splice(apiIdx, 1);
@@ -1284,8 +1478,8 @@ window.initJournalTools = function () {
             const fullKey = `markCell-${stId}_${lessonId}_${cfId || '0'}`;
             const orphan = [];
             if (!cfId || cfId === '0') {
-                const prefix = `markCell-${stId}_${lessonId}_`;
-                changesState.cellMap.forEach((arr, k) => { if (k.startsWith(prefix) && k !== fullKey && !presentFullKeys.has(k)) orphan.push(...arr); });
+                const keys = changesState.cellByLesson.get(`${stId}_${lessonId}`);
+                if (keys) keys.forEach(k => { if (k !== fullKey && !presentFullKeys.has(k)) orphan.push(...(changesState.cellMap.get(k) || [])); });
             }
             const combined = [...(changesState.cellMap.get(fullKey) || []), ...orphan, ...(changesState.lessonCellMap.get(`${stId}_${lessonId}`) || [])];
             if (combined.length) {
@@ -1321,7 +1515,7 @@ window.initJournalTools = function () {
             }
         });
         if (changesState.loaded) {
-            updateChangesStatusUi(`Изменено извне: ${foreignCount}`, buildForeignSummaryTip(foreignByDate));
+            updateChangesStatusUi(`Изменено извне: ${foreignCount}${changesState.logsLoading ? ' (загрузка...)' : ''}`, buildForeignSummaryTip(foreignByDate));
             const logSig = `${changesState.groupId}|${cells.length}|${matchedCells}|${foreignCount}|${cMode}`;
             if (logSig !== changesState.lastLogSig) {
                 changesState.lastLogSig = logSig;
@@ -1335,8 +1529,8 @@ window.initJournalTools = function () {
         if (!groupId || !changesCfg.isActive || (changesState.loading && !forceRefresh && changesState.groupId === groupId)) return;
         changesState.abortCtrl?.abort();
         const ctrl = new AbortController();
-        Object.assign(changesState, { abortCtrl: ctrl, groupId, loading: true, loaded: false, lastLogSig: "" });
-        changesState.cellMap.clear(); changesState.lessonCellMap.clear(); changesState.lessonDates.clear();
+        Object.assign(changesState, { abortCtrl: ctrl, groupId, loading: true, loaded: false, logsLoading: false, lastLogSig: "" });
+        changesState.cellMap.clear(); changesState.cellByLesson.clear(); changesState.lessonCellMap.clear(); changesState.lessonDates.clear();
         updateChangesStatusUi('⏳ Загрузка...');
 
         const apiJson = async (path, sub = 'journalw') => {
@@ -1347,7 +1541,17 @@ window.initJournalTools = function () {
         let h;
         try {
             h = await getHeaders();
-            await loadSchoolTeachersCatalog(h);
+            if (ctrl.signal.aborted) return;
+
+            const aid = h.aid, now = new Date(), pad = n => String(n).padStart(2, '0');
+            const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, y = now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
+
+            const [, groupRaw, schRaw, mRaw1] = await Promise.all([
+                loadSchoolTeachersCatalog(h),
+                apiJson(`/api/ej/plan/teacher/v1/groups/${groupId}`),
+                apiJson(`/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${aid}&group_ids=${groupId}&from=${y}-09-01&to=${y + 1}-08-31&page=1&per_page=300`),
+                apiJson(`/api/ej/core/teacher/v1/marks?group_ids=${groupId}&with_deleted=true&per_page=1000&page=1`)
+            ]);
             if (ctrl.signal.aborted) return;
             if (!h['profile-id'] && schoolCatalogCache.profileId) h['profile-id'] = String(schoolCatalogCache.profileId);
 
@@ -1355,14 +1559,11 @@ window.initJournalTools = function () {
             let myFio = schoolCatalogCache.myFio || (myProfileId && schoolCatalogCache.teacherMap.get(Number(myProfileId))) || '';
             if (!myFio && myProfileId) myFio = await resolveTeacherFioById(myProfileId, h, ctrl.signal);
 
-            const groupData = (await apiJson(`/api/ej/plan/teacher/v1/groups/${groupId}`)) || {};
+            const groupData = groupRaw || {};
             const classUnitId = groupData.class_unit_id || groupData.class_unit?.id || classCache.classUnitId;
             const subjectId = groupData.subject_id, classLevelId = groupData.class_level_id || classCache.classLevelId;
-            const aid = h.aid, now = new Date(), pad = n => String(n).padStart(2, '0');
-            const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, y = now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
 
             const dateIsoToLessonIds = new Map();
-            const schRaw = await apiJson(`/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${aid}&group_ids=${groupId}&from=${y}-09-01&to=${y + 1}-08-31&page=1&per_page=300`);
             (Array.isArray(schRaw) ? schRaw : schRaw?.schedule_items || []).forEach(item => {
                 const iso = toDateIso(item);
                 if (item.id && iso) {
@@ -1372,49 +1573,63 @@ window.initJournalTools = function () {
                 }
             });
 
-            const markIdToCell = new Map();
-            let marksTotal = 0, marksChanged = 0;
-            for (let page = 1; page <= 5 && !ctrl.signal.aborted; page++) {
-                const mRaw = await apiJson(`/api/ej/core/teacher/v1/marks?group_ids=${groupId}&with_deleted=true&per_page=1000&page=${page}`);
-                const mList = Array.isArray(mRaw) ? mRaw : (mRaw?.marks || mRaw?.data || []);
-                if (!mList.length) break;
-                marksTotal += mList.length;
-                for (const m of mList) {
-                    const cellKey = m.student_profile_id && m.schedule_lesson_id ? `markCell-${m.student_profile_id}_${m.schedule_lesson_id}_${m.control_form_id || 0}` : null;
-                    const lessonKey = m.student_profile_id && m.schedule_lesson_id ? `${m.student_profile_id}_${m.schedule_lesson_id}` : null;
-                    const mVal = m.name ? String(m.name).trim() : '';
-                    if (m.id && (cellKey || lessonKey)) markIdToCell.set(Number(m.id), { cellKey, lessonKey, markVal: mVal });
-
-                    const isDel = !!(m.deleted_by || m.delete_date || m.deleted_at), isMod = !!(m.restored_at || (m.updated_at && m.created_at && m.updated_at !== m.created_at));
-                    if (!isDel && !isMod) continue;
-                    marksChanged++;
-                    const actorId = isDel ? (m.deleted_by || m.teacher_id) : (m.updated_by || m.teacher_id);
-                    const isMe = !!(actorId && myProfileId && String(actorId) === myProfileId);
-                    const actorName = isMe ? myFio : (actorId ? await resolveTeacherFioById(actorId, h, ctrl.signal) : '');
-                    const wTag = Number(m.weight) > 1 ? ` (вес ${m.weight})` : '';
-                    const detail = isDel ? (mVal ? `оценка ${mVal}${wTag} → удалена` : 'оценка → удалена')
-                        : m.restored_at ? (mVal ? `оценка ${mVal}${wTag} (восстановлена)` : 'оценка восстановлена')
-                        : (mVal ? `оценка → ${mVal}${wTag}` : 'оценка изменена');
-                    const entry = { markId: m.id ? Number(m.id) : null, fromApi: true, isMe, hasAccess: !!(isMe || actorName), actorName, dateTime: isDel ? (m.delete_date || m.deleted_at || m.updated_at || '') : (m.restored_at || m.updated_at || ''), detail };
-                    if (cellKey && m.control_form_id) pushChangeEntry(changesState.cellMap, cellKey, entry);
-                    else if (lessonKey) pushChangeEntry(changesState.lessonCellMap, lessonKey, entry);
+            const markIdToCell = new Map(), allMarks = [];
+            const extractMarks = raw => Array.isArray(raw) ? raw : (raw?.marks || raw?.data || []);
+            const firstPage = extractMarks(mRaw1);
+            allMarks.push(...firstPage);
+            if (firstPage.length === 1000) {
+                for (let page = 2; page <= 5 && !ctrl.signal.aborted; page++) {
+                    const mList = extractMarks(await apiJson(`/api/ej/core/teacher/v1/marks?group_ids=${groupId}&with_deleted=true&per_page=1000&page=${page}`));
+                    if (!mList.length) break;
+                    allMarks.push(...mList);
+                    if (mList.length < 1000) break;
                 }
-                if (mList.length < 1000) break;
+            }
+            if (ctrl.signal.aborted) return;
+
+            const changedMarks = [], missingActorIds = new Set();
+            for (const m of allMarks) {
+                const cellKey = m.student_profile_id && m.schedule_lesson_id ? `markCell-${m.student_profile_id}_${m.schedule_lesson_id}_${m.control_form_id || 0}` : null;
+                const lessonKey = m.student_profile_id && m.schedule_lesson_id ? `${m.student_profile_id}_${m.schedule_lesson_id}` : null;
+                const mVal = m.name ? String(m.name).trim() : '';
+                if (m.id && (cellKey || lessonKey)) markIdToCell.set(Number(m.id), { cellKey, lessonKey, markVal: mVal });
+
+                const isDel = !!(m.deleted_by || m.delete_date || m.deleted_at), isMod = !!(m.restored_at || (m.updated_at && m.created_at && m.updated_at !== m.created_at));
+                if (!isDel && !isMod) continue;
+                const actorId = isDel ? (m.deleted_by || m.teacher_id) : (m.updated_by || m.teacher_id);
+                const isMe = !!(actorId && myProfileId && String(actorId) === myProfileId);
+                if (!isMe && actorId && !schoolCatalogCache.teacherMap.has(Number(actorId))) missingActorIds.add(Number(actorId));
+                changedMarks.push({ m, cellKey, lessonKey, mVal, isDel, actorId, isMe });
             }
 
-            const activeAttLessonSet = new Set();
-            if (classLevelId && !ctrl.signal.aborted) {
-                const attList = await apiJson(`/api/ej/core/teacher/v1/attendances?group_ids=${groupId}&class_level_id=${classLevelId}&academic_year_id=${aid}&start_at=01.09.${y}&stop_at=31.08.${y + 1}&page=1&per_page=1000`);
-                if (Array.isArray(attList)) attList.forEach(a => a.student_profile_id && a.schedule_lesson_id && activeAttLessonSet.add(`${a.student_profile_id}_${a.schedule_lesson_id}`));
+            if (missingActorIds.size) {
+                await Promise.all([...missingActorIds].map(id => resolveTeacherFioById(id, h, ctrl.signal)));
+                if (ctrl.signal.aborted) return;
             }
+
+            for (const { m, cellKey, lessonKey, mVal, isDel, actorId, isMe } of changedMarks) {
+                const actorName = isMe ? myFio : (actorId ? (schoolCatalogCache.teacherMap.get(Number(actorId)) || '') : '');
+                const wTag = Number(m.weight) > 1 ? ` (вес ${m.weight})` : '';
+                const detail = isDel ? (mVal ? `оценка ${mVal}${wTag} → удалена` : 'оценка → удалена')
+                    : m.restored_at ? (mVal ? `оценка ${mVal}${wTag} (восстановлена)` : 'оценка восстановлена')
+                    : (mVal ? `оценка → ${mVal}${wTag}` : 'оценка изменена');
+                const entry = { markId: m.id ? Number(m.id) : null, fromApi: true, isMe, hasAccess: !!(isMe || actorName), actorName, dateTime: isDel ? (m.delete_date || m.deleted_at || m.updated_at || '') : (m.restored_at || m.updated_at || ''), detail };
+                if (cellKey && m.control_form_id) pushChangeEntry(changesState.cellMap, cellKey, entry);
+                else if (lessonKey) pushChangeEntry(changesState.lessonCellMap, lessonKey, entry);
+            }
+
+            const willLoadLogs = !!(schoolId && classUnitId && subjectId && typeof XLSX !== 'undefined');
+            changesState.loaded = true;
+            changesState.logsLoading = willLoadLogs;
+            applyChangedCellsHighlights();
 
             let logsStatuses = [], allLogRows = [];
-            if (schoolId && classUnitId && subjectId && typeof XLSX !== 'undefined' && !ctrl.signal.aborted) {
+            if (willLoadLogs && !ctrl.signal.aborted) {
                 const fmtD = off => { const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - off); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
                 const windows = Array.from({ length: 4 }, (_, w) => ({ from: `${fmtD(w * 5 + 4)} 00:00:00`, to: `${fmtD(w * 5)} 23:59:59` }));
 
                 const fetchLogRows = async (win, useTeacher) => {
-                    const tCtrl = new AbortController(), onAbort = () => tCtrl.abort(), tid = setTimeout(() => tCtrl.abort(), 8000);
+                    const tCtrl = new AbortController(), onAbort = () => tCtrl.abort(), tid = setTimeout(() => tCtrl.abort(), 6000);
                     ctrl.signal.addEventListener('abort', onAbort, { once: true });
                     try {
                         const tParam = useTeacher && myProfileId ? `&teacher_id=${myProfileId}` : '';
@@ -1434,52 +1649,65 @@ window.initJournalTools = function () {
                     finally { clearTimeout(tid); ctrl.signal.removeEventListener('abort', onAbort); }
                 };
 
-                const hasFullLogs = !myProfileId;
-                for (let i = 0; i < windows.length && !ctrl.signal.aborted; i++) {
-                    const res = await fetchLogRows(windows[i], !!myProfileId);
-                    logsStatuses.push(res.status);
-                    if (res.status === 200) allLogRows.push(...res.rows);
+                const attPromise = classLevelId
+                    ? apiJson(`/api/ej/core/teacher/v1/attendances?group_ids=${groupId}&class_level_id=${classLevelId}&academic_year_id=${aid}&start_at=01.09.${y}&stop_at=31.08.${y + 1}&page=1&per_page=1000`).catch(() => null)
+                    : Promise.resolve(null);
+                const [attList, res0] = await Promise.all([attPromise, fetchLogRows(windows[0], !!myProfileId)]);
+                logsStatuses.push(res0.status);
+                if (res0.status === 200) {
+                    allLogRows.push(...res0.rows);
+                    const rest = await Promise.all(windows.slice(1).map(w => fetchLogRows(w, !!myProfileId)));
+                    rest.forEach(r => { logsStatuses.push(r.status); if (r.status === 200) allLogRows.push(...r.rows); });
                 }
 
-                allLogRows.sort((a, b) => parseRuTs(a[0]) - parseRuTs(b[0]));
-                const attTimeline = new Map(), myNorm = normFio(myFio);
+                if (!ctrl.signal.aborted && allLogRows.length) {
+                    const activeAttLessonSet = new Set();
+                    if (Array.isArray(attList)) attList.forEach(a => a.student_profile_id && a.schedule_lesson_id && activeAttLessonSet.add(`${a.student_profile_id}_${a.schedule_lesson_id}`));
 
-                for (const [c0, c1, c2] of allLogRows) {
-                    const dt = String(c0 || '').trim(), userFio = String(c1 || '').trim(), info = String(c2 || '').trim();
-                    if (!info) continue;
-                    const isMe = !!(myNorm && normFio(userFio) === myNorm) || (hasFullLogs === false && !!userFio);
-                    const mN = info.match(/(поставлена|удалена)\s+Н\s+(?:ученику|у\s+ученика)\s+.+?\(profile_id:\s*(\d+)\).*?на\s+число\s*(\d{4}-\d{2}-\d{2})/i);
-                    if (mN) {
-                        const act = mN[1].toLowerCase() === 'поставлена' ? 'ADD' : 'DEL', pid = mN[2], ldate = mN[3];
-                        if (act === 'DEL' || isMe) attTimeline.set(`${pid}_${ldate}`, { action: act, isMe });
-                        if (act === 'DEL') (dateIsoToLessonIds.get(ldate) || []).forEach(lId => pushChangeEntry(changesState.lessonCellMap, `${pid}_${lId}`, { fromLog: true, isMe, hasAccess: true, actorName: userFio, dateTime: dt, detail: 'Н → удалена' }));
-                    } else if (/(?:изменена|удалена|восстановлена)\s+оценка/i.test(info)) {
-                        const mMid = info.match(/mark_id\s*=\s*(\d+)/i), mPid = info.match(/profile_id:\s*(\d+)/i), mDate = info.match(/на\s+дату\s*(\d{4}-\d{2}-\d{2})/i);
-                        const mapped = mMid ? markIdToCell.get(Number(mMid[1])) : null;
-                        const entry = { markId: mMid ? Number(mMid[1]) : null, fromLog: true, isMe, hasAccess: true, actorName: userFio, dateTime: dt, detail: parseMarkLogDetail(info, mapped?.markVal || '') };
-                        if (mapped?.cellKey) pushChangeEntry(changesState.cellMap, mapped.cellKey, entry);
-                        else if (mapped?.lessonKey) pushChangeEntry(changesState.lessonCellMap, mapped.lessonKey, entry);
-                        else if (mPid && mDate) (dateIsoToLessonIds.get(mDate[1]) || []).forEach(lId => pushChangeEntry(changesState.lessonCellMap, `${mPid[1]}_${lId}`, entry));
+                    allLogRows.sort((a, b) => parseRuTs(a[0]) - parseRuTs(b[0]));
+                    const hasFullLogs = !myProfileId, attTimeline = new Map(), myNorm = normFio(myFio);
+
+                    for (const [c0, c1, c2] of allLogRows) {
+                        const dt = String(c0 || '').trim(), userFio = String(c1 || '').trim(), info = String(c2 || '').trim();
+                        if (!info) continue;
+                        const isMe = !!(myNorm && normFio(userFio) === myNorm) || (hasFullLogs === false && !!userFio);
+                        const mN = info.match(/(поставлена|удалена)\s+Н\s+(?:ученику|у\s+ученика)\s+.+?\(profile_id:\s*(\d+)\).*?на\s+число\s*(\d{4}-\d{2}-\d{2})/i);
+                        if (mN) {
+                            const act = mN[1].toLowerCase() === 'поставлена' ? 'ADD' : 'DEL', pid = mN[2], ldate = mN[3];
+                            if (act === 'DEL' || isMe) attTimeline.set(`${pid}_${ldate}`, { action: act, isMe });
+                            if (act === 'DEL') (dateIsoToLessonIds.get(ldate) || []).forEach(lId => pushChangeEntry(changesState.lessonCellMap, `${pid}_${lId}`, { fromLog: true, isMe, hasAccess: true, actorName: userFio, dateTime: dt, detail: 'Н → удалена' }));
+                        } else if (/(?:изменена|удалена|восстановлена)\s+оценка/i.test(info)) {
+                            const mMid = info.match(/mark_id\s*=\s*(\d+)/i), mPid = info.match(/profile_id:\s*(\d+)/i), mDate = info.match(/на\s+дату\s*(\d{4}-\d{2}-\d{2})/i);
+                            const mapped = mMid ? markIdToCell.get(Number(mMid[1])) : null;
+                            const entry = { markId: mMid ? Number(mMid[1]) : null, fromLog: true, isMe, hasAccess: true, actorName: userFio, dateTime: dt, detail: parseMarkLogDetail(info, mapped?.markVal || '') };
+                            if (mapped?.cellKey) pushChangeEntry(changesState.cellMap, mapped.cellKey, entry);
+                            else if (mapped?.lessonKey) pushChangeEntry(changesState.lessonCellMap, mapped.lessonKey, entry);
+                            else if (mPid && mDate) (dateIsoToLessonIds.get(mDate[1]) || []).forEach(lId => pushChangeEntry(changesState.lessonCellMap, `${mPid[1]}_${lId}`, entry));
+                        }
                     }
-                }
 
-                attTimeline.forEach((ev, key) => {
-                    if (ev.action !== 'ADD' || !ev.isMe) return;
-                    const [pid, ldate] = key.split('_');
-                    if (ldate && ldate <= todayIso) (dateIsoToLessonIds.get(ldate) || []).forEach(lId => {
-                        if (!activeAttLessonSet.has(`${pid}_${lId}`)) pushChangeEntry(changesState.lessonCellMap, `${pid}_${lId}`, { isMe: false, hasAccess: false, actorName: '', dateTime: '', detail: 'Н → удалена' });
+                    attTimeline.forEach((ev, key) => {
+                        if (ev.action !== 'ADD' || !ev.isMe) return;
+                        const [pid, ldate] = key.split('_');
+                        if (ldate && ldate <= todayIso) (dateIsoToLessonIds.get(ldate) || []).forEach(lId => {
+                            if (!activeAttLessonSet.has(`${pid}_${lId}`)) pushChangeEntry(changesState.lessonCellMap, `${pid}_${lId}`, { isMe: false, hasAccess: false, actorName: '', dateTime: '', detail: 'Н → удалена' });
+                        });
                     });
-                });
+                }
             }
 
             if (ctrl.signal.aborted) return;
-            changesState.loaded = true;
-            console.log('[МЭШ][journalTools][changes][API]', 'Данные изменений загружены:', { groupId, myProfileId, schoolId, classUnitId, subjectId, aid, marksTotal, marksChanged, logsMode: myProfileId ? 'teacher_id' : 'full', logsStatuses, logsRows: allLogRows.length, cellMapSize: changesState.cellMap.size, lessonCellMapSize: changesState.lessonCellMap.size });
+            changesState.logsLoading = false;
+            console.log('[МЭШ][journalTools][changes][API]', 'Данные изменений загружены:', { groupId, myProfileId, schoolId, classUnitId, subjectId, aid, marksTotal: allMarks.length, marksChanged: changedMarks.length, logsMode: myProfileId ? 'teacher_id' : 'full', logsStatuses, logsRows: allLogRows.length, cellMapSize: changesState.cellMap.size, lessonCellMapSize: changesState.lessonCellMap.size });
             applyChangedCellsHighlights();
         } catch (e) {
-            if (!ctrl.signal.aborted) { console.warn('[МЭШ][journalTools] Ошибка загрузки изменений:', e); updateChangesStatusUi('❌ Ошибка загрузки'); }
+            if (!ctrl.signal.aborted) {
+                changesState.logsLoading = false;
+                console.warn('[МЭШ][journalTools] Ошибка загрузки изменений:', e);
+                updateChangesStatusUi('❌ Ошибка загрузки');
+            }
         } finally {
-            if (changesState.abortCtrl === ctrl) changesState.loading = false;
+            if (changesState.abortCtrl === ctrl) { changesState.loading = false; changesState.logsLoading = false; }
         }
     }
 
@@ -1521,8 +1749,8 @@ window.initJournalTools = function () {
         }
         if (changesState.groupId !== groupId) {
             changesState.abortCtrl?.abort();
-            Object.assign(changesState, { groupId, loading: false, loaded: false, lastLogSig: "" });
-            changesState.cellMap.clear(); changesState.lessonCellMap.clear(); changesState.lessonDates.clear();
+            Object.assign(changesState, { groupId, loading: false, loaded: false, logsLoading: false, lastLogSig: "" });
+            changesState.cellMap.clear(); changesState.cellByLesson.clear(); changesState.lessonCellMap.clear(); changesState.lessonDates.clear();
             clearChangedCellsHighlight();
             changesCfg.isActive ? loadChangedDataForGroup(groupId) : updateChangesStatusUi('Изменено извне: 0');
         } else if (changesCfg.isActive) {
@@ -1534,18 +1762,30 @@ window.initJournalTools = function () {
     const csCache = new Map(), grpCache = new Map();
     let csAbort = null;
 
-    async function classScheduleWidget(container, groupId) {
+    async function classScheduleWidget(container, groupId, targetIso = null) {
         if (!container || !groupId) return;
+
+        const pad = n => String(n).padStart(2, '0');
+        const now = new Date();
+        const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+        const todayDdmm = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}`;
+        const dayNames = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+        const mondayOffset = (now.getDay() + 6) % 7;
+        const weekDays = dayNames.map((label, idx) => {
+            const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - mondayOffset + idx);
+            return { label, dayNum: d.getDate(), ddmm: `${pad(d.getDate())}.${pad(d.getMonth() + 1)}`, iso: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
+        });
 
         let root = document.getElementById('msh-cs-w');
         if (!root) {
             const isCol = localStorage.getItem('msh_cs_col') === 'true';
             const html = `
-                <div id="msh-cs-w" class="mesh-unified-card" style="margin-top:8px;border-top:1px solid #ccc;padding-top:6px;display:none;">
+                <div id="msh-cs-w" class="mesh-unified-card" style="margin-top:8px;border-top:1px solid #ccc;padding-top:6px;display:block;">
                     <div id="msh-cs-h" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;user-select:none;font-size:12px;font-weight:700;color:#333;">
-                        <span>📅 Уроки класса на сегодня</span>
+                        <span>📅 Уроки класса на <span id="msh-cs-date-btn" class="msh-cs-date-btn" title="Выбрать день недели">сегодня</span></span>
                         <span id="msh-cs-ar" style="font-size:9px;color:#888;">${isCol ? '▶' : '▼'}</span>
                     </div>
+                    <div id="msh-cs-days" class="msh-cs-days"></div>
                     <div id="msh-cs-b" style="display:${isCol ? 'none' : 'block'};margin-top:4px;"></div>
                 </div>`;
 
@@ -1559,11 +1799,40 @@ window.initJournalTools = function () {
 
             root = document.getElementById('msh-cs-w');
             const h = document.getElementById('msh-cs-h'), b = document.getElementById('msh-cs-b'), ar = document.getElementById('msh-cs-ar');
-            h.onclick = () => {
+            const dateBtn = document.getElementById('msh-cs-date-btn'), daysEl = document.getElementById('msh-cs-days');
+
+            const renderDaysStrip = (activeIso) => {
+                daysEl.innerHTML = weekDays.map(day => {
+                    const cls = ['msh-cs-day', day.iso === todayIso ? 'is-today' : '', day.iso === activeIso ? 'is-selected' : ''].filter(Boolean).join(' ');
+                    return `<button type="button" class="${cls}" data-iso="${day.iso}" title="${day.ddmm}"><span>${day.label}</span><b>${day.dayNum}</b></button>`;
+                }).join('');
+                daysEl.querySelectorAll('.msh-cs-day').forEach(btn => {
+                    btn.onclick = (e) => {
+                        e.stopPropagation();
+                        daysEl.classList.remove('open');
+                        if (b.style.display === 'none') {
+                            b.style.display = 'block';
+                            ar.textContent = '▼';
+                        }
+                        classScheduleWidget(container, Number(root.dataset.groupId) || groupId, btn.dataset.iso);
+                    };
+                });
+            };
+
+            dateBtn.onclick = (e) => {
+                e.stopPropagation();
+                renderDaysStrip(root.dataset.iso || todayIso);
+                daysEl.classList.toggle('open');
+            };
+
+            h.onclick = (e) => {
+                if (e.target.closest('#msh-cs-date-btn')) return;
+                daysEl.classList.remove('open');
                 const col = b.style.display !== 'none';
                 b.style.display = col ? 'none' : 'block';
                 ar.textContent = col ? '▶' : '▼';
                 localStorage.setItem('msh_cs_col', col);
+                scheduleSidebarGeometry();
             };
         } else {
             const anchorEl = document.getElementById('mesh-changes-ui') || document.getElementById('mesh-validator-ui');
@@ -1572,60 +1841,48 @@ window.initJournalTools = function () {
             }
         }
 
-        // Не прерываем загрузку, если этот же класс уже загружен или прямо сейчас загружается
-        if (root.dataset.groupId === String(groupId) && (root.dataset.loaded === 'true' || root.dataset.loading === 'true')) return;
+        const isNewGroup = root.dataset.groupId !== String(groupId);
+        const iso = isNewGroup ? todayIso : (targetIso || root.dataset.iso || todayIso);
+
+        // Не прерываем загрузку, если этот же класс и дата уже загружены или прямо сейчас загружаются
+        if (!isNewGroup && root.dataset.iso === iso && (root.dataset.loaded === 'true' || root.dataset.loading === 'true')) return;
         root.dataset.groupId = String(groupId);
+        root.dataset.iso = iso;
         root.dataset.loaded = 'false';
         root.dataset.loading = 'true';
+        if (isNewGroup) document.getElementById('msh-cs-days')?.classList.remove('open');
+
+        const isToday = iso === todayIso;
+        const dateBtnEl = document.getElementById('msh-cs-date-btn');
+        if (dateBtnEl) dateBtnEl.textContent = isToday ? 'сегодня' : `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
 
         const b = document.getElementById('msh-cs-b');
         if (csAbort) csAbort.abort();
         csAbort = new AbortController();
 
-        const pad = n => String(n).padStart(2, '0');
-        const now = new Date();
-        const iso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
         const cKey = `${groupId}_${iso}`;
 
-        // Пересчет оптимальной ширины панели при смене класса
-        const adjustSidebarWidth = (items) => {
-            const sidebar = document.getElementById('mshhlpr-journal-sidebar');
-            const board = document.querySelector('.GMR0YmfCRS7L64NE4EFF');
-            if (!sidebar || !board) return;
-
-            let maxSubLen = 14;
-            if (items && items.length) {
-                items.forEach(l => {
-                    if (l.sub && l.sub.length > maxSubLen) maxSubLen = l.sub.length;
-                });
-            }
-
-            const maxAllowed = Math.min(330, Math.max(240, Math.round(window.innerWidth * 0.21)));
-            const calculatedW = Math.min(maxAllowed, Math.max(225, Math.round(maxSubLen * 6.2 + 115)));
-
-            sidebar.style.setProperty('--msh-sb-w', `${calculatedW}px`);
-            board.style.setProperty('--msh-sb-pad', `${calculatedW + 18}px`);
-        };
-
         const draw = (items) => {
-            root.dataset.loaded = 'true';
-            root.dataset.loading = 'false';
-            adjustSidebarWidth(items);
+            const curRoot = document.getElementById('msh-cs-w'), curB = document.getElementById('msh-cs-b');
+            if (!curRoot || !curB || curRoot.dataset.groupId !== String(groupId) || curRoot.dataset.iso !== iso) return;
+            curRoot.dataset.loaded = 'true';
+            curRoot.dataset.loading = 'false';
+            curRoot.style.display = 'block';
+            scheduleSidebarGeometry();
 
             if (!items?.length) {
-                root.style.display = 'none';
+                curB.innerHTML = `<div style="font-size:11px;color:#94a3b8;padding:4px 2px;">На эту дату уроков нет</div>`;
                 return;
             }
-            root.style.display = 'block';
 
             const curM = now.getHours() * 60 + now.getMinutes();
             const myName = (document.getElementById('activeTeacherName')?.textContent || '').split(' ')[0].toLowerCase();
             const slots = {};
             items.forEach(l => (slots[l.num] = slots[l.num] || []).push(l));
 
-            b.innerHTML = `<table class="msh-cs-table">
+            curB.innerHTML = `<table class="msh-cs-table">
                 <tbody>${Object.entries(slots).map(([num, list]) => {
-                    const f = list[0], isCur = curM >= f.start && curM <= f.end;
+                    const f = list[0], isCur = isToday && curM >= f.start && curM <= f.end;
                     
                     // Проверяем деление на группы с одинаковым предметом
                     const firstSub = list[0].sub.trim().toLowerCase();
@@ -1655,7 +1912,7 @@ window.initJournalTools = function () {
                     } else {
                         lessonCellHtml = list.map((l, i) => {
                             const isMe = myName && l.rawTeacher.toLowerCase().includes(myName);
-                            return `${i ? '<div style="border-top:1px dashed #cbd5e1;margin:2px 0;"></div>' : ''}
+                            return `${i ? '<div style="border-top:1px dashed #94a3b8;margin:2px 0;"></div>' : ''}
                                 <div class="msh-cs-row-top">
                                     <div class="msh-cs-sub-wrap">
                                         <span class="msh-cs-sub-text">${l.sub}</span>
@@ -1673,7 +1930,7 @@ window.initJournalTools = function () {
                         ? `<div style="line-height:1.05;">${f.startStr}</div><div style="line-height:1.05;opacity:0.85;">${f.endStr}</div>` 
                         : f.time;
 
-                    return `<tr style="${isCur ? 'background:#e8f5e9;border-left:3px solid #2e7d32;' : 'border-bottom:1px solid #f1f5f9;'}">
+                    return `<tr style="${isCur ? 'background:#e8f5e9;border-left:3px solid #2e7d32;' : ''}">
                         <td class="msh-cs-col-num" title="${isCur ? 'Урок идёт сейчас' : ''}">${isCur ? '<span style="color:#2e7d32;">●</span>' : `${num}.`}</td>
                         <td class="msh-cs-col-time" style="${isCur ? 'color:#2e7d32;font-weight:700;' : ''}">${timeLines}</td>
                         <td class="msh-cs-col-info">${lessonCellHtml}</td>
@@ -1682,7 +1939,7 @@ window.initJournalTools = function () {
             </table>`;
 
             // Активация бегущей строки только при наведении курсора и только если название не поместилось
-            b.querySelectorAll('.msh-cs-sub-wrap').forEach(wrap => {
+            curB.querySelectorAll('.msh-cs-sub-wrap').forEach(wrap => {
                 wrap.addEventListener('mouseenter', () => {
                     const overflow = wrap.scrollWidth - wrap.clientWidth;
                     if (overflow > 2) {
@@ -1699,6 +1956,8 @@ window.initJournalTools = function () {
         };
 
         if (csCache.has(cKey)) return draw(csCache.get(cKey));
+        root.style.display = 'block';
+        b.innerHTML = `<div style="font-size:11px;color:#94a3b8;padding:4px 2px;">⏳ Загрузка...</div>`;
 
         try {
             const h = await getHeaders();
@@ -1715,11 +1974,14 @@ window.initJournalTools = function () {
             }
 
             const tid = setTimeout(() => csAbort.abort(), 10000);
-            const res = await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${h.aid}&class_unit_id=${unitId}&from=${iso}&to=${iso}&with_lesson_info=true&with_rooms_info=true&page=1&per_page=50&original=true`, { headers: { ...h, "x-mes-subsystem": "journalw" }, signal: csAbort.signal });
+            const [res, ecList] = await Promise.all([
+                fetch(`${getApiBase()}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${h.aid}&class_unit_id=${unitId}&from=${iso}&to=${iso}&with_lesson_info=true&with_rooms_info=true&page=1&per_page=50&original=true`, { headers: { ...h, "x-mes-subsystem": "journalw" }, signal: csAbort.signal }),
+                window.MeshEcApi?.loadSchedule({ apiBase: getApiBase(), aid: h.aid, classUnitIds: [unitId], className: classCache.className, from: iso, to: iso, headers: h, signal: csAbort.signal }).catch(() => []) || Promise.resolve([])
+            ]);
             clearTimeout(tid);
 
-            const raw = await res.json();
-            const list = Array.isArray(raw) ? raw : (raw.schedule_items || []);
+            const raw = res.ok ? await res.json() : [];
+            const list = [...(Array.isArray(raw) ? raw : (raw.schedule_items || [])), ...ecList];
 
             if (!list.length) {
                 csCache.set(cKey, []);
@@ -1727,25 +1989,60 @@ window.initJournalTools = function () {
                 return;
             }
 
-            const missG = [...new Set(list.map(l => l.group_id).filter(id => id && !grpCache.has(id)))];
+            const missG = [...new Set(list.filter(l => !l.is_extracurricular).map(l => l.group_id).filter(id => id && !grpCache.has(id)))];
             if (missG.length) {
                 const gData = await (await fetch(`${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${missG.join(',')}&academic_year_id=${h.aid}&per_page=100`, { headers: { ...h, "x-mes-subsystem": "journalw" }, signal: csAbort.signal })).json();
                 (Array.isArray(gData) ? gData : (gData.groups || [])).forEach(g => grpCache.set(g.id, g.subject_name || '—'));
             }
+
+            const csRoomMap = new Map();
+            list.forEach(l => {
+                const rNum = l.room_number || l.room_name || l.room?.number || l.room?.name;
+                if (l.room_id && rNum) csRoomMap.set(Number(l.room_id), String(rNum));
+            });
+            const missRooms = [...new Set(list.filter(l => l.room_id && !csRoomMap.has(Number(l.room_id))).map(l => Number(l.room_id)))];
+            if (missRooms.length && window.MeshEcApi?.resolveRooms) {
+                const resolved = await window.MeshEcApi.resolveRooms({ apiBase: getApiBase(), roomIds: missRooms, headers: h, signal: csAbort.signal }).catch(() => new Map());
+                resolved.forEach((v, k) => csRoomMap.set(k, v));
+            }
+
+            const regSlots = list
+                .filter(l => !l.is_extracurricular && Array.isArray(l.time))
+                .map(l => ({ num: Number(l.study_ordinal || l.lesson_number || 0), start: l.time[0] * 60 + l.time[1] }))
+                .filter(s => s.num > 0)
+                .sort((a, b) => a.start - b.start);
+
+            const resolveLessonNum = (l, sM) => {
+                if (l.study_ordinal || l.lesson_number) return Number(l.study_ordinal || l.lesson_number);
+                if (sM > 0) {
+                    const nearReg = regSlots.find(r => Math.abs(r.start - sM) <= 15);
+                    if (nearReg) return nearReg.num;
+                    const autoBells = Array.isArray(window.MESH_AUTO_BELLS) ? window.MESH_AUTO_BELLS : [];
+                    const nearBell = autoBells.find(b => b.num && Math.abs(b.start - sM) <= 18);
+                    if (nearBell) return nearBell.num;
+                    if (regSlots.length) {
+                        if (sM > regSlots[regSlots.length - 1].start) return regSlots[regSlots.length - 1].num + 1;
+                        if (sM < regSlots[0].start) return Math.max(1, regSlots[0].num - 1);
+                        const nextReg = regSlots.find(r => r.start > sM);
+                        if (nextReg) return nextReg.num;
+                    }
+                }
+                return Number(l.ec_ordinal || 1);
+            };
 
             const parsed = list.map(l => {
                 const sM = Array.isArray(l.time) ? l.time[0] * 60 + l.time[1] : 0, eM = sM + (l.duration || 40);
                 const sStr = sM ? `${pad(Math.floor(sM/60))}:${pad(sM%60)}` : '';
                 const eStr = sM ? `${pad(Math.floor(eM/60))}:${pad(eM%60)}` : '';
                 return {
-                    num: l.study_ordinal || l.lesson_number || 1,
+                    num: resolveLessonNum(l, sM),
                     start: sM, end: eM,
                     startStr: sStr,
                     endStr: eStr,
                     time: sM ? `${sStr}–${eStr}` : '—',
-                    sub: grpCache.get(l.group_id) || l.subject_name || '—',
+                    sub: l.is_extracurricular ? (l.subject_name || '—') : (grpCache.get(l.group_id) || l.subject_name || '—'),
                     room: (() => {
-                        const raw = String(l.room_number || l.room_name || l.room?.number || l.room?.name || '').replace(/^(каб\.?|кабинет)\s*/i, '').trim();
+                        const raw = String(l.room_number || l.room_name || l.room?.number || l.room?.name || csRoomMap.get(Number(l.room_id)) || '').replace(/^(каб\.?|кабинет)\s*/i, '').trim();
                         const m = raw.match(/^(\d+[\wа-яА-ЯёЁ-]*)\b/);
                         return m ? m[1] : (raw || '—');
                     })(),
@@ -1757,24 +2054,29 @@ window.initJournalTools = function () {
             csCache.set(cKey, parsed);
             draw(parsed);
         } catch (e) {
-            root.dataset.loading = 'false';
-            if (e.name !== 'AbortError') root.style.display = 'none';
+            const curRoot = document.getElementById('msh-cs-w'), curB = document.getElementById('msh-cs-b');
+            if (!curRoot || curRoot.dataset.groupId !== String(groupId) || curRoot.dataset.iso !== iso) return;
+            curRoot.dataset.loading = 'false';
+            if (e.name !== 'AbortError' && curB) {
+                curRoot.style.display = 'block';
+                curB.innerHTML = `<div style="font-size:11px;color:#ef4444;padding:4px 2px;">Не удалось загрузить расписание</div>`;
+            }
         }
     }
 
     // --- 5. ВИЗУАЛЬНЫЕ УЛУЧШЕНИЯ И ПОДСВЕТКИ ---
     function highlights() {
         if (!window.__meshHLInited) window.__meshHLInited = true;
-        
+
         let activeRow = null, activeBox = null;
         if (!window.__zenBind) {
             document.addEventListener('mouseover', e => {
-                if (!getGroupId()) return; 
+                if (!getGroupId()) return;
                 const row = e.target.closest('tr.f0eMcueVzidF1N9SAffu');
-                if (row === activeRow) return; 
+                if (row === activeRow) return;
                 activeRow = row;
-                activeBox?.classList.remove('mesh-zh'); 
-                activeBox = row?.querySelector('td span[title]')?.parentElement || null; 
+                activeBox?.classList.remove('mesh-zh');
+                activeBox = row?.querySelector('td span[title]')?.parentElement || null;
                 activeBox?.classList.add('mesh-zh');
             });
             window.__zenBind = true;
@@ -1959,49 +2261,44 @@ window.initJournalTools = function () {
     }
 
     // --- 7. OBSERVER МАРШРУТИЗАТОР ---
+    async function syncJournalUi(gId) {
+        ensureClassLoaded(gId);
+        const ui = modalWindows();
+        if (ui?.body) {
+            getMentor(ui.body, gId, ui.autoFitText);
+            classLists(ui.body);
+            if (isEcJournal()) {
+                document.getElementById('mesh-validator-ui')?.remove();
+                document.getElementById('mesh-changes-ui')?.remove();
+                clearChangedCellsHighlight();
+            } else {
+                await marksValidator(ui.body, gId); // Строго перед расписанием
+                changedDataHighlight(ui.body, gId);
+            }
+            classScheduleWidget(ui.body, gId);
+            lastGroupId = gId;
+        }
+        if (!isEcJournal()) highlights();
+    }
+
     let isScheduled = false;
     const obs = new MutationObserver(() => {
-        if (isScheduled || isMuted) return; 
+        if (isScheduled || isMuted) return;
         isScheduled = true;
         requestAnimationFrame(async () => {
             const gId = getGroupId();
-            if (gId) {
-                ensureClassLoaded(gId);
-                const ui = modalWindows();
-                if (ui?.body) {
-                    getMentor(ui.body, gId, ui.autoFitText);
-                    classLists(ui.body); 
-                    await marksValidator(ui.body, gId); // Строго перед расписанием
-                    changedDataHighlight(ui.body, gId);
-                    classScheduleWidget(ui.body, gId);
-                    lastGroupId = gId;
-                }
-                highlights();
-            } else { 
-                document.getElementById('mshhlpr-journal-sidebar')?.remove(); 
-                document.querySelector('.GMR0YmfCRS7L64NE4EFF')?.classList.remove('mshhlpr-has-sidebar-expanded', 'mshhlpr-has-sidebar-collapsed');
+            if (gId) await syncJournalUi(gId);
+            else {
+                document.getElementById('mshhlpr-journal-sidebar')?.remove();
+                document.querySelector('.mshhlpr-journal-board, .GMR0YmfCRS7L64NE4EFF')?.classList.remove('mshhlpr-has-sidebar-expanded', 'mshhlpr-has-sidebar-collapsed');
                 clearChangedCellsHighlight();
-                lastGroupId = null; 
+                lastGroupId = null;
             }
             isScheduled = false;
         });
     });
 
     const initGid = getGroupId();
-    if (initGid) { 
-        ensureClassLoaded(initGid); 
-        const ui = modalWindows(); 
-        if (ui?.body) { 
-            (async () => {
-                getMentor(ui.body, initGid, ui.autoFitText); 
-                classLists(ui.body); 
-                await marksValidator(ui.body, initGid); // Строго перед расписанием
-                changedDataHighlight(ui.body, initGid);
-                classScheduleWidget(ui.body, initGid);
-                lastGroupId = initGid; 
-            })();
-        } 
-        highlights(); 
-    }
+    if (initGid) syncJournalUi(initGid);
     obs.observe(document.body, { childList: true, subtree: true });
 };

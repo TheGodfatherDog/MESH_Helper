@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 8,
     "title": "Поисковые запросы с логическими операциями (круги Эйлера)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["two_op", "two_single", "three_distrib", "three_six_rows", "thousand_sites"]
 }
 
 # =============================================================================
@@ -375,23 +376,23 @@ def generate_thousand_sites():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     for _ in range(50):
-        archetype = random.choices(
+        chosen = archetype if archetype is not None else (random.choices(
             ["two_op", "two_single", "three_distrib", "three_six_rows", "thousand_sites"],
             weights=[0.30, 0.20, 0.30, 0.12, 0.08],
             k=1
-        )[0]
+        )[0])
 
-        if archetype == "two_op":
+        if chosen == "two_op":
             res = generate_two_words_op()
-        elif archetype == "two_single":
+        elif chosen == "two_single":
             res = generate_two_words_single()
-        elif archetype == "three_distrib":
+        elif chosen == "three_distrib":
             res = generate_three_words_distrib()
-        elif archetype == "three_six_rows":
+        elif chosen == "three_six_rows":
             res = generate_three_words_six_rows()
         else:
             res = generate_thousand_sites()

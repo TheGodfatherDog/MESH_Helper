@@ -204,12 +204,13 @@ TEMPLATES_3_VARS = [
         ]
     }
 ]
+META["archetypes"] = list(range(len(TEMPLATES_3_VARS)))
 
 # =============================================================================
 # ГЕНЕРАЦИЯ ЗАДАНИЯ
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     if random.random() < 0.85:
@@ -217,7 +218,7 @@ def generate():
     else:
         va, vb, vc = "X", "Y", "Z"
 
-    tmpl = random.choice(TEMPLATES_3_VARS)
+    tmpl = TEMPLATES_3_VARS[archetype] if archetype is not None else random.choice(TEMPLATES_3_VARS)
     expr_str = tmpl["expr"].format(A=va, B=vb, C=vc)
     step_count = len(tmpl["steps"])
 

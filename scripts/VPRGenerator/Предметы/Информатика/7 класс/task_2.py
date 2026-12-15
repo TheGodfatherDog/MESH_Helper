@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 2,
     "title": "Файловая система (пути к файлам и каталогам)",
-    "has_variants": True
+    "has_variants": True,
+    "archetypes": ["forward", "backward", "file_move", "folder_relocation"]
 }
 
 ТЕМАТИЧЕСКИЕ_ПАПКИ = {
@@ -173,16 +174,17 @@ def generate_folder_relocation():
 
     return task_text, correct_answer, distractors
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     while True:
-        generator_func = random.choice([
-            generate_navigation_forward,
-            generate_navigation_backward,
-            generate_file_move,
-            generate_folder_relocation
-        ])
+        _arch_map = {
+            "forward": generate_navigation_forward,
+            "backward": generate_navigation_backward,
+            "file_move": generate_file_move,
+            "folder_relocation": generate_folder_relocation,
+        }
+        generator_func = _arch_map.get(archetype) or random.choice(list(_arch_map.values()))
 
         task_text, correct_answer, raw_distractors = generator_func()
 

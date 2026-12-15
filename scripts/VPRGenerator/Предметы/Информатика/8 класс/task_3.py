@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 3,
     "title": "Арифметика в позиционных системах счисления",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["octal", "hex", "to_decimal"]
 }
 
 # =============================================================================
@@ -209,18 +210,18 @@ def generate_to_decimal_arithmetic():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    archetype = random.choices(
+    chosen = archetype if archetype is not None else (random.choices(
         ["octal", "hex", "to_decimal"],
         weights=[0.45, 0.25, 0.30],
         k=1
-    )[0]
+    )[0])
 
-    if archetype == "octal":
+    if chosen == "octal":
         prompt, answer = generate_octal_arithmetic()
-    elif archetype == "hex":
+    elif chosen == "hex":
         prompt, answer = generate_hex_arithmetic()
     else:
         prompt, answer = generate_to_decimal_arithmetic()

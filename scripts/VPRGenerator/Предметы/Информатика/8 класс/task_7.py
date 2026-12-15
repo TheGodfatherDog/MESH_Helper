@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 7,
     "title": "Линейные алгоритмы для формальных исполнителей",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["mul", "div", "quad", "find_b"]
 }
 
 # =============================================================================
@@ -281,20 +282,20 @@ def generate_quadrator():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    archetype = random.choices(
+    chosen = archetype if archetype is not None else (random.choices(
         ["mul", "div", "quad", "find_b"],
         weights=[0.40, 0.30, 0.15, 0.15],
         k=1
-    )[0]
+    )[0])
 
-    if archetype == "mul":
+    if chosen == "mul":
         prompt, answer = generate_mul_arithmetic()
-    elif archetype == "div":
+    elif chosen == "div":
         prompt, answer = generate_div_arithmetic()
-    elif archetype == "quad":
+    elif chosen == "quad":
         prompt, answer = generate_quadrator()
     else:
         prompt, answer = generate_find_b()

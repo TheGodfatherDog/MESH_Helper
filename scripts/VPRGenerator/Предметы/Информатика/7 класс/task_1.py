@@ -139,12 +139,13 @@ ARCHETYPES = [
         "distractors": ПЕРСОНАЛЬНЫЕ_ПК
     }
 ]
+META["archetypes"] = list(range(len(ARCHETYPES)))
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     while True:
-        archetype = random.choice(ARCHETYPES)
+        archetype = ARCHETYPES[archetype] if archetype is not None else random.choice(ARCHETYPES)
         targets_pool = list({item.strip() for item in archetype["targets"] if item.strip()})
         distractors_pool = list({item.strip() for item in archetype["distractors"] if item.strip()} - set(targets_pool))
 

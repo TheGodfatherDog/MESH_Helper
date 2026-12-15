@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 4,
     "title": "Двоичная арифметика (сложение, вычитание, умножение, деление)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["add", "sub", "mul", "div"]
 }
 
 # =============================================================================
@@ -108,20 +109,20 @@ def generate_division():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    archetype = random.choices(
+    chosen = archetype if archetype is not None else (random.choices(
         ["add", "sub", "mul", "div"],
         weights=[0.40, 0.30, 0.15, 0.15],
         k=1
-    )[0]
+    )[0])
 
-    if archetype == "add":
+    if chosen == "add":
         prompt, answer = generate_addition()
-    elif archetype == "sub":
+    elif chosen == "sub":
         prompt, answer = generate_subtraction()
-    elif archetype == "mul":
+    elif chosen == "mul":
         prompt, answer = generate_multiplication()
     else:
         prompt, answer = generate_division()

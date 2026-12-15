@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 6,
     "title": "Анализ программ с ветвлением на языке Python (включая параметр A)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["simple_logic", "with_not", "arithmetic", "parameter_a"]
 }
 
 # =============================================================================
@@ -373,21 +374,21 @@ def generate_parameter_a():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     for _ in range(50):
-        archetype = random.choices(
+        chosen = archetype if archetype is not None else (random.choices(
             ["simple_logic", "with_not", "arithmetic", "parameter_a"],
             weights=[0.35, 0.20, 0.15, 0.30],
             k=1
-        )[0]
+        )[0])
 
-        if archetype == "simple_logic":
+        if chosen == "simple_logic":
             res = generate_simple_logic()
-        elif archetype == "with_not":
+        elif chosen == "with_not":
             res = generate_with_not()
-        elif archetype == "arithmetic":
+        elif chosen == "arithmetic":
             res = generate_arithmetic_cond()
         else:
             res = generate_parameter_a()

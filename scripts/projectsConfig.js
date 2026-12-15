@@ -563,6 +563,24 @@
         return 2;
     }
 
+    function isMeshActivePoint(mark, todayIso) {
+        if (!mark || mark.is_point !== true) return false;
+        const pDate = normMeshIsoDate(mark.point_date);
+        if (!pDate) return true;
+        const tIso = todayIso || (() => {
+            const d = new Date();
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        })();
+        return pDate >= tIso;
+    }
+
+    function formatMeshPointTip(mark) {
+        const iso = normMeshIsoDate(mark?.point_date);
+        if (!iso) return 'Точка';
+        const [y, m, d] = iso.split('-');
+        return `Точка до ${d}.${m}.${y}`;
+    }
+
     // Инициализируем получение tabId и отслеживание переключения учебного года в контентном скрипте
     if (typeof window !== 'undefined') {
         getMeshTabId().catch(() => {});
@@ -687,6 +705,276 @@
         return nums.length ? Math.max(...nums) : periods[0].number;
     }
 
+    // =========================================================================
+    // ВНЕУРОЧНАЯ ДЕЯТЕЛЬНОСТЬ (EC / ВД — /api/ej/ec/teacher/v1/...)
+    // =========================================================================
+    const ecArr = (d, k) => (Array.isArray(d) ? d : (d?.[k] || d?.data || []));
+
+    const MeshEcApi = {
+        _roomCache: new Map(),
+
+        isEcJournalUrl: (url = (typeof location !== 'undefined' ? location.href : '')) =>
+            /\/ec\/journal(?:\/|$|\?)/i.test(url) || /\/journal\/(?:ec|extracurricular|vd)\//i.test(url) || /\/(?:ec_journal|extracurricular)\//i.test(url),
+
+        async ecFetchJson(url, { method = 'GET', headers = {}, body = null, signal = null, timeoutMs = 6000 } = {}) {
+            const trySub = async (sub) => {
+                const ctrl = new AbortController(), tid = setTimeout(() => ctrl.abort(), timeoutMs);
+                const onAbort = () => ctrl.abort();
+                if (signal) {
+                    if (signal.aborted) { clearTimeout(tid); throw new DOMException('Aborted', 'AbortError'); }
+                    signal.addEventListener('abort', onAbort, { once: true });
+                }
+                try {
+                    const reqHeaders = { ...headers, 'x-mes-subsystem': sub, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) };
+                    const res = await fetch(url, { method, headers: reqHeaders, body: body ? JSON.stringify(body) : undefined, signal: ctrl.signal });
+                    const totalPages = Math.max(1, parseInt(res.headers.get('x-pagination-total-pages') || '1', 10) || 1);
+                    return res.ok ? { ok: true, status: res.status, data: await res.json().catch(() => null), totalPages } : { ok: false, status: res.status, data: null, totalPages };
+                } finally {
+                    clearTimeout(tid);
+                    if (signal) signal.removeEventListener('abort', onAbort);
+                }
+            };
+            try {
+                let r = await trySub('teachermp');
+                return (!r.ok && r.status !== 404) ? await trySub('journalw') : r;
+            } catch (e) {
+                if (e?.name === 'AbortError' && signal?.aborted) throw e;
+                return { ok: false, status: 0, data: null, totalPages: 1 };
+            }
+        },
+
+        async fetchGroupById({ apiBase, groupId, headers = {}, signal = null }) {
+            const r = (apiBase && groupId) ? await MeshEcApi.ecFetchJson(`${apiBase}/api/ej/ec/teacher/v1/ec_groups/${groupId}`, { headers, signal }) : null;
+            return r?.ok ? r.data : null;
+        },
+
+        async fetchAttendances({ apiBase, ecGroupId, dateFrom, dateTo, headers = {}, signal = null }) {
+            if (!apiBase || !ecGroupId) return [];
+            const q = new URLSearchParams({ ec_group_ids: String(ecGroupId), per_page: '500', ...(dateFrom ? { begin_date: dateFrom } : {}), ...(dateTo ? { end_date: dateTo } : {}) });
+            const r = await MeshEcApi.ecFetchJson(`${apiBase}/api/ej/ec/teacher/v1/ec_attendances?${q}`, { headers, signal });
+            return r.ok ? ecArr(r.data, 'ec_attendances') : [];
+        },
+
+        normalizeEcScheduleItem(item) {
+            const hm = s => { const m = String(s || '').match(/(\d{1,2}):(\d{2})/); return m ? [Number(m[1]), Number(m[2])] : null; };
+            const tB = hm(item.begin_time), tE = hm(item.end_time);
+            const grp = String(item.ec_group_name || '').trim();
+            return {
+                id: item.id, is_extracurricular: true,
+                date: normMeshIsoDate(item.date) || item.date, time: tB || [0, 0],
+                duration: (tB && tE) ? Math.max(15, (tE[0] * 60 + tE[1]) - (tB[0] * 60 + tB[1])) : 40,
+                study_ordinal: null, lesson_number: null, ec_ordinal: item.ordinal || null,
+                group_id: item.ec_group_id || null, group_name: grp,
+                subject_name: String(item.ec_course_name || grp || 'Внеурочная деятельность').trim(),
+                teacher_name: String(item.teacher_name || '').trim(),
+                room_id: item.room_id || null,
+                room_number: item.room_number || null,
+                room_name: item.room_name || null,
+                building_id: item.building_id || null, teacher_id: item.teacher_id || null,
+                class_unit_ids: Array.isArray(item.class_unit_ids) ? item.class_unit_ids.filter(Boolean) : []
+            };
+        },
+
+        async resolveRooms({ apiBase, roomIds = [], headers = {}, signal = null }) {
+            const ids = [...new Set((Array.isArray(roomIds) ? roomIds : []).map(Number).filter(Boolean))];
+            const miss = ids.filter(id => !MeshEcApi._roomCache.has(id));
+            if (apiBase && miss.length) {
+                for (let i = 0; i < miss.length; i += 50) {
+                    const chunk = miss.slice(i, i + 50);
+                    const ctrl = new AbortController(), tid = setTimeout(() => ctrl.abort(), 6000);
+                    const onAbort = () => ctrl.abort();
+                    if (signal) {
+                        if (signal.aborted) { clearTimeout(tid); throw new DOMException('Aborted', 'AbortError'); }
+                        signal.addEventListener('abort', onAbort, { once: true });
+                    }
+                    try {
+                        const res = await fetch(`${apiBase}/api/ej/core/teacher/v1/rooms?ids=${chunk.join(',')}`, {
+                            headers: { ...headers, 'x-mes-subsystem': 'teacherweb', accept: 'application/json' },
+                            signal: ctrl.signal
+                        });
+                        if (res.ok) {
+                            const data = await res.json().catch(() => null);
+                            ecArr(data, 'rooms').forEach(r => {
+                                if (r?.id) MeshEcApi._roomCache.set(Number(r.id), String(r.number || r.name || '').trim());
+                            });
+                        }
+                    } catch (e) {
+                        if (e?.name === 'AbortError' && signal?.aborted) throw e;
+                    } finally {
+                        clearTimeout(tid);
+                        if (signal) signal.removeEventListener('abort', onAbort);
+                    }
+                }
+            }
+            const out = new Map();
+            ids.forEach(id => {
+                const v = MeshEcApi._roomCache.get(id);
+                if (v) out.set(id, v);
+            });
+            return out;
+        },
+
+        async loadSchedule({ apiBase, aid, teacherId = null, classUnitIds = null, className = '', from, to, headers = {}, signal = null }) {
+            if (!apiBase || !aid || !from) return [];
+            const q = new URLSearchParams({ academic_year_id: String(aid), begin_date: from, per_page: '400', ...(to ? { end_date: to } : {}) });
+            if (teacherId) q.set('teacher_id', String(teacherId));
+            if (Array.isArray(classUnitIds)) {
+                const cIds = [...new Set(classUnitIds.map(Number).filter(Boolean))];
+                if (!cIds.length) return [];
+                q.set('class_unit_ids', cIds.join(','));
+            }
+
+            const all = [];
+            for (let page = 1; page <= 5; page++) {
+                q.set('page', String(page));
+                const r = await MeshEcApi.ecFetchJson(`${apiBase}/api/ej/ec/teacher/v1/ec_schedule_items?${q}`, { headers, signal });
+                if (!r.ok || !r.data) break;
+                const list = ecArr(r.data, 'ec_schedule_items');
+                all.push(...list);
+                if (page >= r.totalPages || !list.length) break;
+            }
+            const normCls = String(className || '').trim().toUpperCase().replace(/_/g, '-').replace(/\s+/g, '');
+            return all
+                .filter(it => {
+                    if (!it || it.cancelled || it.is_canceled || it.deleted_at) return false;
+                    const d = normMeshIsoDate(it.date);
+                    if ((from && d && d < from) || (to && d && d > to)) return false;
+                    if (normCls && (it.class_unit_ids?.length || 0) > 1) {
+                        const tokens = String(it.ec_group_name || '').match(/\b\d{1,2}[-_][А-Яа-яA-Za-z0-9]+\b/g);
+                        if (tokens?.length && !tokens.some(t => t.toUpperCase().replace(/_/g, '-') === normCls)) return false;
+                    }
+                    return true;
+                })
+                .map(it => MeshEcApi.normalizeEcScheduleItem(it));
+        }
+    };
+
+    // =========================================================================
+    // ЕДИНЫЙ ЦЕНТР УВЕДОМЛЕНИЙ (TOAST MANAGER & MODAL CONFIRM)
+    // =========================================================================
+    const MeshUI = {
+        toast(message, type = 'info', opts = {}) {
+            if (typeof document === 'undefined' || !document.body) return;
+            const icons = { info: 'ℹ️', success: '✅', warning: '⚠️', error: '❌' };
+            const normType = icons[type] ? type : 'info';
+            let box = document.getElementById('mshhlpr-toast-container');
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'mshhlpr-toast-container';
+                document.body.appendChild(box);
+            }
+            while (box.children.length >= 5) {
+                box.firstElementChild?.remove();
+            }
+
+            const toast = document.createElement('div');
+            toast.className = `mshhlpr-toast mshhlpr-toast-${normType}`;
+
+            const iconEl = document.createElement('span');
+            iconEl.className = 'mshhlpr-toast-icon';
+            iconEl.textContent = icons[normType];
+
+            const textEl = document.createElement('span');
+            textEl.className = 'mshhlpr-toast-text';
+            textEl.textContent = String(message ?? '');
+
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'mshhlpr-toast-close';
+            closeBtn.setAttribute('aria-label', 'Закрыть');
+            closeBtn.textContent = '×';
+
+            toast.append(iconEl, textEl, closeBtn);
+            box.appendChild(toast);
+
+            const duration = Number(opts.duration) > 0 ? Number(opts.duration) : (normType === 'error' ? 5500 : 4200);
+            let timer = null, closed = false;
+            const remove = () => {
+                if (closed) return;
+                closed = true;
+                clearTimeout(timer);
+                toast.classList.add('mshhlpr-toast-hide');
+                setTimeout(() => toast.remove(), 220);
+            };
+            const startTimer = () => {
+                clearTimeout(timer);
+                timer = setTimeout(remove, duration);
+            };
+            closeBtn.onclick = remove;
+            toast.addEventListener('mouseenter', () => clearTimeout(timer));
+            toast.addEventListener('mouseleave', startTimer);
+            startTimer();
+        },
+
+        confirm(message, opts = {}) {
+            if (typeof document === 'undefined' || !document.body) return Promise.resolve(false);
+            const {
+                title = 'Подтверждение',
+                confirmText = 'Подтвердить',
+                cancelText = 'Отмена',
+                danger = false
+            } = opts;
+
+            return new Promise(resolve => {
+                const overlay = document.createElement('div');
+                overlay.className = 'mshhlpr-modal-overlay mshhlpr-confirm-overlay';
+
+                const modal = document.createElement('div');
+                modal.className = 'mshhlpr-modal-content mshhlpr-confirm-modal';
+
+                const header = document.createElement('div');
+                header.className = `mshhlpr-modal-header${danger ? ' mshhlpr-confirm-header-danger' : ''}`;
+                const titleEl = document.createElement('span');
+                titleEl.textContent = String(title);
+                const xBtn = document.createElement('button');
+                xBtn.type = 'button';
+                xBtn.className = 'mshhlpr-modal-close';
+                xBtn.textContent = '×';
+                header.append(titleEl, xBtn);
+
+                const body = document.createElement('div');
+                body.className = 'mshhlpr-confirm-body';
+                body.textContent = String(message ?? '');
+
+                const footer = document.createElement('div');
+                footer.className = 'mshhlpr-confirm-footer';
+                const cancelBtn = document.createElement('button');
+                cancelBtn.type = 'button';
+                cancelBtn.className = 'mshhlpr-confirm-btn mshhlpr-confirm-btn-cancel';
+                cancelBtn.textContent = String(cancelText);
+                const okBtn = document.createElement('button');
+                okBtn.type = 'button';
+                okBtn.className = `mshhlpr-confirm-btn ${danger ? 'mshhlpr-confirm-btn-danger' : 'mshhlpr-confirm-btn-ok'}`;
+                okBtn.textContent = String(confirmText);
+                footer.append(cancelBtn, okBtn);
+
+                modal.append(header, body, footer);
+                overlay.appendChild(modal);
+                document.body.appendChild(overlay);
+
+                let done = false;
+                const finish = res => {
+                    if (done) return;
+                    done = true;
+                    document.removeEventListener('keydown', onKeyDown, true);
+                    overlay.remove();
+                    resolve(res);
+                };
+                const onKeyDown = e => {
+                    if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+                    else if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+                };
+
+                cancelBtn.onclick = () => finish(false);
+                xBtn.onclick = () => finish(false);
+                okBtn.onclick = () => finish(true);
+                overlay.onclick = e => { if (e.target === overlay) finish(false); };
+                document.addEventListener('keydown', onKeyDown, true);
+                okBtn.focus();
+            });
+        }
+    };
+
     // Экспорт в глобальную область видимости (window в DOM, self в Service Worker)
     global.MESH_PROJECTS = MESH_PROJECTS;
     global.findProjectByHost = findProjectByHost;
@@ -705,11 +993,17 @@
     global.getMeshMarkThresholds = getMeshMarkThresholds;
     global.roundMeshMark = roundMeshMark;
     global.normMeshIsoDate = normMeshIsoDate;
+    global.isMeshActivePoint = isMeshActivePoint;
+    global.formatMeshPointTip = formatMeshPointTip;
     global.getMeshMarkColor = getMeshMarkColor;
     global.getMeshSup = getMeshSup;
     global.parseMeshPeriods = parseMeshPeriods;
     global.buildMeshFallbackPeriods = buildMeshFallbackPeriods;
     global.matchMeshMarkPeriod = matchMeshMarkPeriod;
     global.detectMeshActivePeriod = detectMeshActivePeriod;
+    global.MeshEcApi = MeshEcApi;
+    global.MeshUI = MeshUI;
+    global.meshToast = MeshUI.toast;
+    global.meshConfirm = MeshUI.confirm;
 
 })(typeof window !== 'undefined' ? window : (typeof self !== 'undefined' ? self : globalThis));

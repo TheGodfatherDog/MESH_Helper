@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 10,
     "title": "Информационный объём текста и кодировки символов",
-    "has_variants": True
+    "has_variants": True,
+    "archetypes": ["direct", "inverse"]
 }
 
 # =============================================================================
@@ -187,11 +188,11 @@ def generate_inverse():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     while True:
-        is_inverse = random.random() < 0.25
+        is_inverse = (archetype == "inverse") if archetype is not None else (random.random() < 0.25)
 
         if is_inverse:
             result = generate_inverse()

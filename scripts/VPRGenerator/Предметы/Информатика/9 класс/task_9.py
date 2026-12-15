@@ -10,7 +10,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 9,
     "title": "Анализ схем дорог (подсчёт количества путей в графе)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["all_paths", "must_pass", "avoid_node", "must_and_avoid"]
 }
 
 # =============================================================================
@@ -472,21 +473,21 @@ def generate_must_and_avoid():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     for _ in range(50):
-        archetype = random.choices(
+        chosen = archetype if archetype is not None else (random.choices(
             ["all_paths", "must_pass", "avoid_node", "must_and_avoid"],
             weights=[0.45, 0.28, 0.17, 0.10],
             k=1
-        )[0]
+        )[0])
 
-        if archetype == "all_paths":
+        if chosen == "all_paths":
             res = generate_all_paths()
-        elif archetype == "must_pass":
+        elif chosen == "must_pass":
             res = generate_must_pass()
-        elif archetype == "avoid_node":
+        elif chosen == "avoid_node":
             res = generate_avoid_node()
         else:
             res = generate_must_and_avoid()

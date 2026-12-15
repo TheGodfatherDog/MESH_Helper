@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 10,
     "title": "Системы счисления (перевод, подсчёт единиц, сравнение и выражения)",
-    "has_variants": False
+    "has_variants": False,
+    "archetypes": ["bin_dec", "count_ones", "compare_props", "three_expr", "min_max_bases"]
 }
 
 # =============================================================================
@@ -199,23 +200,23 @@ def generate_min_max_three_bases():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
     for _ in range(50):
-        archetype = random.choices(
+        chosen = archetype if archetype is not None else (random.choices(
             ["bin_dec", "count_ones", "compare_props", "three_expr", "min_max_bases"],
             weights=[0.24, 0.18, 0.20, 0.22, 0.16],
             k=1
-        )[0]
+        )[0])
 
-        if archetype == "bin_dec":
+        if chosen == "bin_dec":
             res = generate_bin_dec_convert()
-        elif archetype == "count_ones":
+        elif chosen == "count_ones":
             res = generate_count_ones()
-        elif archetype == "compare_props":
+        elif chosen == "compare_props":
             res = generate_compare_three_props()
-        elif archetype == "three_expr":
+        elif chosen == "three_expr":
             res = generate_three_bases_expr()
         else:
             res = generate_min_max_three_bases()

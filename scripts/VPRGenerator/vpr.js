@@ -120,7 +120,7 @@
         });
     }
 
-    async function runPythonBatch(code, arg, count) {
+    async function runPythonBatch(code, arg, count, perVariant = 1) {
         if (count <= 1) {
             try { return [JSON.parse(await runPythonCode(code, arg))]; } catch { return [null]; }
         }
@@ -130,7 +130,7 @@
             if (!win) return reject(new Error('Песочница Python не найдена'));
             const reqId = ++reqCounter;
             pendingReqs.set(reqId, r => r.ok ? resolve(r.items || []) : reject(new Error(r.error || 'Ошибка Python')));
-            win.postMessage({ type: 'PY_EXEC_BATCH', reqId, code, arg, count }, '*');
+            win.postMessage({ type: 'PY_EXEC_BATCH', reqId, code, arg, count, perVariant }, '*');
         });
     }
 
@@ -551,17 +551,16 @@
 
         const rebuildPages = () => {
             if (!DATA) return;
+            const prevScrollX = window.scrollX, prevScrollY = window.scrollY;
             const rootStyle = document.documentElement.style;
             rootStyle.setProperty('--font-family', $('fontFamilySelect').value);
             rootStyle.setProperty('--font-size', $('fontSizeSelect').value);
             rootStyle.setProperty('--page-padding', $('marginsSelect').value);
-            rootStyle.setProperty('--zoom-scale', '1');
 
             const vp = $('viewportArea');
-            vp.innerHTML = '';
 
             const stage = document.createElement('div');
-            stage.style.cssText = 'position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;';
+            stage.style.cssText = 'position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;--zoom-scale:1;';
             document.body.appendChild(stage);
             const frag = document.createDocumentFragment();
 
@@ -646,9 +645,10 @@
             }
 
             stage.remove();
-            vp.appendChild(frag);
+            vp.replaceChildren(frag);
             checkOverflows();
             applyZoom();
+            window.scrollTo(prevScrollX, prevScrollY);
         };
 
         ['fontFamilySelect', 'fontSizeSelect', 'marginsSelect', 'twoColumnsCheckbox', 'duplexCheckbox'].forEach(id => $(id).addEventListener('change', rebuildPages));
@@ -662,6 +662,11 @@
         $('zoomSelect').addEventListener('change', applyZoom);
         $('printBtn').addEventListener('click', () => window.print());
         $('viewportArea').addEventListener('input', () => {document.querySelectorAll('.variant-header').forEach(fitVariantHeader);checkOverflows();});
+
+        // Предотвращаем фокус/скролл contenteditable при нажатии на кружок перегенерации
+        $('viewportArea').addEventListener('mousedown', (e) => {
+            if (e.target.closest('.task-circle')) e.preventDefault();
+        });
 
         // Клик по кружочку номера задания — перегенерация только этого задания
         $('viewportArea').addEventListener('click', async (e) => {
@@ -683,7 +688,7 @@
                 localStorage.setItem('msh_vpr_editor_data', JSON.stringify(DATA));
                 rebuildPages();
             } catch (err) {
-                alert('Ошибка перегенерации: ' + err.message);
+                meshToast('Ошибка перегенерации: ' + err.message, 'error');
                 circle.classList.remove('is-loading');
             }
         });
@@ -1037,7 +1042,7 @@
                 for (let i = 0; i < qty; i++) keys.push(cb.value);
             }
         });
-        if (!students.length || !keys.length) return alert('Укажите учеников и выберите хотя бы одно задание!');
+        if (!students.length || !keys.length) return meshToast('Укажите учеников и выберите хотя бы одно задание!', 'warning');
 
         const btn = $('genBtn');
         btn.disabled = true;
@@ -1046,13 +1051,17 @@
         try {
             // Пакетная генерация по уникальным файлам заданий (вместо сотни отдельных round-trip к Python)
             const keyCounts = new Map();
-            for (const k of keys) keyCounts.set(k, (keyCounts.get(k) || 0) + students.length);
+            const keyPerVariant = new Map();
+            for (const k of keys) {
+                keyCounts.set(k, (keyCounts.get(k) || 0) + students.length);
+                keyPerVariant.set(k, (keyPerVariant.get(k) || 0) + 1);
+            }
 
             const pools = new Map();
             let doneKeys = 0, totalKeys = keyCounts.size;
             for (const [key, totalNeed] of keyCounts.entries()) {
                 btn.textContent = `⏳ Генерация заданий (${++doneKeys}/${totalKeys})...`;
-                const items = await runPythonBatch(pyCodeCache.get(key), '--generate', totalNeed);
+                const items = await runPythonBatch(pyCodeCache.get(key), '--generate', totalNeed, keyPerVariant.get(key) || 1);
                 pools.set(key, items);
             }
 
@@ -1075,7 +1084,7 @@
             localStorage.setItem('msh_vpr_editor_data', JSON.stringify({ className, dateStr, timeStr, includeBarcode, variants }));
             window.open(chrome.runtime.getURL('scripts/VPRGenerator/vpr.html?mode=editor'), '_blank');
         } catch (err) {
-            alert('Ошибка генерации: ' + err.message);
+            meshToast('Ошибка генерации: ' + err.message, 'error');
         } finally {
             btn.disabled = false;
             btn.textContent = '✨ Сгенерировать варианты';
@@ -1095,7 +1104,7 @@
                 el.value = el.value.trim() ? `${el.value.trim()}\n${t.trim()}` : t.trim();
                 updateCount();
             }
-        } catch { alert('Используйте Ctrl+V'); }
+        } catch { meshToast('Используйте Ctrl+V', 'info'); }
     });
     $('clearBtn').addEventListener('click', () => { $('studentsList').value = ''; updateCount(); });
     $('selectAllBtn').addEventListener('click', () => document.querySelectorAll('.task-cb').forEach(c => { c.checked = true; }));

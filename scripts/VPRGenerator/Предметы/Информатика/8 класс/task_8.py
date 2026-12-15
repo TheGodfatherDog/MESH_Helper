@@ -9,7 +9,8 @@ if hasattr(sys.stdout, "reconfigure"):
 META = {
     "id": 8,
     "title": "Исполнитель Чертёжник (циклы и перемещения на плоскости)",
-    "has_variants": True
+    "has_variants": True,
+    "archetypes": ["replace", "return", "missing", "coords"]
 }
 
 # =============================================================================
@@ -292,20 +293,20 @@ def generate_find_coordinates():
 # ТОЧКА ВХОДА ГЕНЕРАТОРА
 # =============================================================================
 
-def generate():
+def generate(archetype=None):
     random.seed(os.urandom(16))
 
-    archetype = random.choices(
+    chosen = archetype if archetype is not None else (random.choices(
         ["replace", "return", "missing", "coords"],
         weights=[0.35, 0.35, 0.15, 0.15],
         k=1
-    )[0]
+    )[0])
 
-    if archetype == "replace":
+    if chosen == "replace":
         prompt, variants, answer = generate_replace_algorithm()
-    elif archetype == "return":
+    elif chosen == "return":
         prompt, variants, answer = generate_return_command()
-    elif archetype == "missing":
+    elif chosen == "missing":
         prompt, variants, answer = generate_missing_command()
     else:
         prompt, variants, answer = generate_find_coordinates()

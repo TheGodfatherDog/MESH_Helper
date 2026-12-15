@@ -274,7 +274,10 @@
             sIds.forEach(sid => {
                 const id = Number(sid);
                 const stuMarks = byStu.get(id) || [];
-                const pointsCount = stuMarks.filter(m => m.is_point === true).length;
+                const isActivePt = m => (typeof isMeshActivePoint === 'function')
+                    ? isMeshActivePoint(m, today)
+                    : (m?.is_point === true && (!m.point_date || normDate(m.point_date) >= today));
+                const pointsCount = stuMarks.filter(isActivePt).length;
                 const nums = stuMarks.filter(m => !isNaN(parseInt(m.name, 10)))
                     .sort((a, b) => normDate(a.date || a.lesson_date).localeCompare(normDate(b.date || b.lesson_date)));
                 let wSum = 0, wTot = 0;
@@ -295,6 +298,12 @@
                         minHint,
                         avg,
                         marksStr: nums.map(x => `${x.name}${typeof getMeshSup === 'function' ? getMeshSup(x.weight || 1) : ''}`).join(' ') || 'нет оценок',
+                        marksHtml: nums.map(x => {
+                            const label = esc(`${x.name}${typeof getMeshSup === 'function' ? getMeshSup(x.weight || 1) : ''}`);
+                            if (!isActivePt(x)) return label;
+                            const tip = typeof formatMeshPointTip === 'function' ? formatMeshPointTip(x) : 'Точка';
+                            return `<span class="msh-point-mark" title="${esc(tip)}">${label}</span>`;
+                        }).join(' ') || 'нет оценок',
                         isTwo,
                         isLow,
                         pLabel,
@@ -402,7 +411,7 @@
             tbody.innerHTML = list.map((st, i) => {
                 const c = getMeshMarkColor(st.avg, activeRounding);
                 const tag = showTag ? ` <span style="font-size:10px;font-weight:700;background:#fff1f2;color:#be123c;border:1px solid #fecdd3;padding:1px 5px;border-radius:4px" title="${esc(st.pFull)}">${esc(st.pLabel)}</span>` : '';
-                return `<tr><td style="text-align:center;color:#64748b;font-weight:600">${i + 1}</td><td style="text-align:center"><span class="mshhlpr-badge" style="background:#ede9fe;color:#6d28d9;font-weight:800;font-size:12px;padding:2px 6px">${esc(st.className)}</span></td><td style="font-weight:700">${esc(st.name)}</td><td style="color:#475569;font-weight:600">${esc(st.subject)}${tag}</td><td style="text-align:center"><span class="msh-deb-pill" style="background:${c.bg};color:${c.color};border:1px solid ${c.border}">${c.text}</span></td><td style="text-align:center;font-weight:700;cursor:help;color:${st.isLow ? '#c2410c' : '#15803d'}" title="${esc(st.minHint)}">${st.marksCount} / ${st.minMarks}</td><td style="font-family:'Segoe UI',monospace;color:#334155">${esc(st.marksStr)}</td><td>${st.isTwo ? '<span class="mshhlpr-badge" style="background:#fee2e2;color:#b91c1c;font-weight:700;margin-right:4px">🚨 Выходит 2</span>' : ''}${st.isLow ? `<span class="mshhlpr-badge" style="background:#ffedd5;color:#c2410c;font-weight:700;margin-right:4px">⚠️ Мало оценок (${st.marksCount}/${st.minMarks})</span>` : ''}${st.pointsCount > 0 ? `<span class="mshhlpr-badge" style="background:#f3e8ff;color:#7e22ce;font-weight:700">🟣 Точек: ${st.pointsCount}</span>` : ''}</td></tr>`;
+                return `<tr><td style="text-align:center;color:#64748b;font-weight:600">${i + 1}</td><td style="text-align:center"><span class="mshhlpr-badge" style="background:#ede9fe;color:#6d28d9;font-weight:800;font-size:12px;padding:2px 6px">${esc(st.className)}</span></td><td style="font-weight:700">${esc(st.name)}</td><td style="color:#475569;font-weight:600">${esc(st.subject)}${tag}</td><td style="text-align:center"><span class="msh-deb-pill" style="background:${c.bg};color:${c.color};border:1px solid ${c.border}">${c.text}</span></td><td style="text-align:center;font-weight:700;cursor:help;color:${st.isLow ? '#c2410c' : '#15803d'}" title="${esc(st.minHint)}">${st.marksCount} / ${st.minMarks}</td><td style="font-family:'Segoe UI',monospace;color:#334155">${st.marksHtml || esc(st.marksStr)}</td><td>${st.isTwo ? '<span class="mshhlpr-badge" style="background:#fee2e2;color:#b91c1c;font-weight:700;margin-right:4px">🚨 Выходит 2</span>' : ''}${st.isLow ? `<span class="mshhlpr-badge" style="background:#ffedd5;color:#c2410c;font-weight:700;margin-right:4px">⚠️ Мало оценок (${st.marksCount}/${st.minMarks})</span>` : ''}${st.pointsCount > 0 ? `<span class="mshhlpr-badge" style="background:#f3e8ff;color:#7e22ce;font-weight:700">🟣 Точек: ${st.pointsCount}</span>` : ''}</td></tr>`;
             }).join('');
         }
 
@@ -456,7 +465,7 @@
         reloadBtn.onclick = onReload;
         copyBtn.onclick = () => {
             const list = getFiltered();
-            if (!list.length) return alert('Список пуст для копирования!');
+            if (!list.length) return meshToast('Список пуст для копирования!', 'warning');
             const showTag = isMixed && periodKey === 'current';
             const text = list.map(st => {
                 const r = [];
@@ -468,7 +477,7 @@
                 const sp = copyBtn.querySelector('span'), orig = sp.textContent;
                 sp.textContent = `✅ Скопировано (${list.length})!`;
                 setTimeout(() => { sp.textContent = orig; }, 1800);
-            }).catch(() => alert('Не удалось скопировать в буфер обмена.'));
+            }).catch(() => meshToast('Не удалось скопировать в буфер обмена.', 'error'));
         };
 
         refreshPeriod();

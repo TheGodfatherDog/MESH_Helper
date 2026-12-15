@@ -1491,3 +1491,126 @@ td.mshhlpr-cell-changed.mshhlpr-cell-changed-foreign {
     .mshhlpr-ag-footer-actions,
     .mshhlpr-ag-confirm-bar { margin-left: 0; flex-wrap: wrap; }
 }
+
+/* ==========================================================================
+   ЕДИНЫЙ ЦЕНТР УВЕДОМЛЕНИЙ (TOAST MANAGER & MODAL CONFIRM)
+   ========================================================================== */
+@keyframes mshhlprToastIn {
+    from { opacity: 0; transform: translateY(10px) scale(0.97); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+#mshhlpr-toast-container {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 2147483647;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-width: 380px;
+    width: calc(100vw - 40px);
+    pointer-events: none;
+    font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+}
+
+.mshhlpr-toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    background: #ffffff;
+    color: #1e293b;
+    border-radius: 12px;
+    padding: 12px 14px;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
+    border: 1px solid #e2e8f0;
+    border-left: 4px solid #2563eb;
+    font-size: 13.5px;
+    line-height: 1.4;
+    animation: mshhlprToastIn 0.22s ease-out;
+}
+
+.mshhlpr-toast-info { border-left-color: #2563eb; }
+.mshhlpr-toast-success { border-left-color: #2e7d32; }
+.mshhlpr-toast-warning { border-left-color: #d97706; }
+.mshhlpr-toast-error { border-left-color: #dc2626; }
+
+.mshhlpr-toast-hide {
+    opacity: 0;
+    transform: translateX(16px);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.mshhlpr-toast-icon {
+    font-size: 16px;
+    line-height: 1.2;
+    flex-shrink: 0;
+}
+
+.mshhlpr-toast-text {
+    white-space: pre-line;
+    word-break: break-word;
+    flex: 1;
+}
+
+.mshhlpr-toast-close {
+    background: none;
+    border: none;
+    color: #94a3b8;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+    flex-shrink: 0;
+    transition: color 0.15s;
+}
+
+.mshhlpr-toast-close:hover { color: #334155; }
+
+.mshhlpr-confirm-overlay { z-index: 2147483646 !important; }
+.mshhlpr-confirm-modal { width: 440px; max-width: calc(100vw - 32px); }
+.mshhlpr-confirm-header-danger { background: linear-gradient(135deg, #ef4444, #b91c1c) !important; }
+.mshhlpr-confirm-body {
+    padding: 20px 24px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: #1e293b;
+    white-space: pre-line;
+}
+.mshhlpr-confirm-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 12px 20px;
+    background: #f8fafc;
+    border-top: 1px solid #e2e8f0;
+}
+.mshhlpr-confirm-btn {
+    border: none;
+    border-radius: 8px;
+    padding: 8px 16px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.15s, background-color 0.15s;
+}
+.mshhlpr-confirm-btn-cancel { background: #e2e8f0; color: #334155; }
+.mshhlpr-confirm-btn-cancel:hover { background: #cbd5e1; }
+.mshhlpr-confirm-btn-ok { background: var(--mshhlpr-primary-gradient); color: #ffffff; }
+.mshhlpr-confirm-btn-ok:hover { opacity: 0.92; }
+.mshhlpr-confirm-btn-danger { background: linear-gradient(135deg, #ef4444, #b91c1c); color: #ffffff; }
+.mshhlpr-confirm-btn-danger:hover { opacity: 0.92; }
+
+@keyframes mshPointPulse {
+    0%, 100% { background-color: #f3e8ff; color: #7e22ce; box-shadow: inset 0 0 0 1px #d8b4fe; }
+    50% { background-color: #d8b4fe; color: #581c87; box-shadow: inset 0 0 0 1px #a855f7; }
+}
+.msh-point-mark {
+    display: inline-block;
+    padding: 0 4px;
+    border-radius: 4px;
+    font-weight: 700;
+    cursor: help;
+    animation: mshPointPulse 2.2s ease-in-out infinite;
+}

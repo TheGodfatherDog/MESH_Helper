@@ -61,9 +61,10 @@
   - В `vpr.js` iframe `#pythonSandboxFrame` грузится **лениво** (`data-src="pythonSandbox.html"`) при первом вызове `ensureSandboxReady()`.
 - **Кэширование в песочнице**:
   - `_compiled_cache` кэширует `compile(py_code, "task.py", "exec")`.
-  - `_module_ns_cache` выполняет модуль один раз с `__name__ = "vpr_task"` и сохраняет его пространство имён `ns`; последующие `--meta` и `--generate` / `run_task_batch` напрямую читают `ns["META"]` и вызывают `ns["generate"]()` (до 3 попыток на задание) без повторного `exec` и перехвата `sys.stdout`.
+  - `_module_ns_cache` выполняет модуль один раз с `__name__ = "vpr_task"` и сохраняет его пространство имён `ns`; последующие `--meta` и `--generate` / `run_task_batch` напрямую читают `ns["META"]` и вызывают `ns["generate"]()` без повторного `exec` и перехвата `sys.stdout`.
+  - При пакетной генерации `run_task_batch(..., per_variant)` с `per_variant > 1` песочница циклически перебирает `META["archetypes"]` внутри варианта каждого ученика (`archetypes[slot % len(archetypes)]`) и отсеивает дубликаты текста `task` в пределах варианта.
 - **Требования к `task_*.py`**:
-  - Должен содержать словарь `META = {"id": int, "title": str, ...}`, функцию `def generate() -> dict` и блок `if __name__ == "__main__":` для запуска с `--meta` и `--generate`.
+  - Должен содержать словарь `META = {"id": int, "title": str, ...}` (опционально `"archetypes": [...]` — список подтипов для циклической генерации), функцию `def generate(archetype=None) -> dict` и блок `if __name__ == "__main__":` для запуска с `--meta` и `--generate`.
   - Возвращаемый объект генерации:
     - `task` (`str`) — текст задания (первая строка становится заголовком рядом с номером, остальные — телом; поддерживается встроенный SVG).
     - `answer` (`str`) — правильный ответ.

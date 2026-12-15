@@ -97,7 +97,7 @@
             let printWin = null;
             try { printWin = window.open('', '_blank'); } catch (e) {}
             if (!printWin) {
-                alert('Браузер заблокировал открытие вкладки. Пожалуйста, разрешите всплывающие окна в настройках браузера.');
+                meshToast('Браузер заблокировал открытие вкладки. Пожалуйста, разрешите всплывающие окна в настройках браузера.', 'warning');
                 return;
             }
             try {
@@ -169,7 +169,7 @@
     async function printFromAPI(options, storageData = {}, printWin = null) {
         const closeWithAlert = (msg) => {
             try { if (printWin && !printWin.closed) printWin.close(); } catch (e) {}
-            alert(msg);
+            meshToast(msg, 'error');
         };
 
         try {
@@ -209,13 +209,18 @@
                 const from = fmtIso(mon), to = fmtIso(sun);
 
                 const url = `${apiBase}/api/ej/plan/teacher/v1/schedule_items?academic_year_id=${aid}&teacher_id=${profileId}&from=${from}&to=${to}&with_group_class_subject_info=true&with_lesson_info=true&with_rooms_info=true&without_canceled_lesson=true&per_page=400`;
+                const ecPromise = window.MeshEcApi?.loadSchedule({ apiBase, aid, teacherId: profileId, from, to, headers }).catch(() => []) || Promise.resolve([]);
+
                 let res = await fetch(url, { headers: { ...headers, 'x-mes-subsystem': 'teacherweb' } });
                 if (!res.ok) res = await fetch(url, { headers: { ...headers, 'x-mes-subsystem': 'journalw' } });
 
+                const ecItems = await ecPromise;
                 if (res.ok) {
                     const raw = await res.json();
                     const list = Array.isArray(raw) ? raw : (raw?.schedule_items || raw?.data || []);
-                    items = list.filter(l => l && !l.cancelled && !l.is_canceled && !l.deleted_at);
+                    items = [...list.filter(l => l && !l.cancelled && !l.is_canceled && !l.deleted_at), ...ecItems];
+                } else {
+                    items = ecItems;
                 }
 
                 console.log('[МЭШ][schedulePDF][API] Попытка загрузки недели #' + attempt, { from, to, foundLessons: items.length });
@@ -224,6 +229,17 @@
 
             if (!items.length) {
                 return closeWithAlert('Уроки не найдены (проверено 3 недели подряд).');
+            }
+
+            const roomMap = new Map();
+            items.forEach(l => {
+                const rNum = l.room_number || l.room_name || l.room?.number || l.room?.name;
+                if (l.room_id && rNum) roomMap.set(Number(l.room_id), String(rNum));
+            });
+            const missingRoomIds = [...new Set(items.filter(l => l.room_id && !roomMap.has(Number(l.room_id))).map(l => Number(l.room_id)))];
+            if (missingRoomIds.length && window.MeshEcApi?.resolveRooms) {
+                const resolvedRooms = await window.MeshEcApi.resolveRooms({ apiBase, roomIds: missingRoomIds, headers }).catch(() => new Map());
+                resolvedRooms.forEach((v, k) => roomMap.set(k, v));
             }
 
             const bellIds = [...new Set(items.map(l => l.bell_timetable_id).filter(Boolean))];
@@ -257,21 +273,39 @@
                     if (!Number.isNaN(dt.getTime())) sMins = dt.getHours() * 60 + dt.getMinutes();
                 }
 
+                const isEc = Boolean(l.is_extracurricular);
                 let matchedBell = null;
+                const findClosestBell = (list, mins, tol = 18) => {
+                    if (!mins || !list?.length) return null;
+                    let best = null, bestDiff = Infinity;
+                    for (const b of list) {
+                        const diff = Math.abs(b.start - mins);
+                        if (diff <= tol && diff < bestDiff) { best = b; bestDiff = diff; }
+                    }
+                    return best;
+                };
                 if (bellsData) {
                     const dayMap = bellsData.byId.get(Number(l.bell_timetable_id));
                     const dayBells = dayMap?.get(dNum) || dayMap?.values().next().value || bellsData.flat;
-                    if (dayBells?.length) {
-                        matchedBell = dayBells.find(b => (l.study_ordinal && b.num === Number(l.study_ordinal)) || (sMins && Math.abs(b.start - sMins) <= 15));
+                    if (!isEc && l.study_ordinal && dayBells?.length) {
+                        matchedBell = dayBells.find(b => b.num === Number(l.study_ordinal));
+                    }
+                    if (!matchedBell && sMins) {
+                        matchedBell = findClosestBell(dayBells, sMins, 18) || findClosestBell(bellsData.flat, sMins, 18);
+                    }
+                    if (!matchedBell && sMins && bellsData.flat?.length) {
+                        const sorted = [...bellsData.flat].sort((a, b) => a.start - b.start);
+                        if (sMins < sorted[0].start) matchedBell = { num: 1, start: sMins, duration: 40 };
+                        else if (sMins > sorted[sorted.length - 1].start) matchedBell = { num: sorted[sorted.length - 1].num + 1, start: sMins, duration: 40 };
                     }
                 } else if (sMins && fallbackBells.length) {
-                    matchedBell = fallbackBells.find(b => Math.abs(b.start - sMins) <= 18);
+                    matchedBell = findClosestBell(fallbackBells, sMins, 18);
                 }
 
                 const rawGroup = String(l.group_name || l.group?.name || '').trim();
                 const rawClassUnit = String(l.class_unit_name || l.class_unit?.name || '').trim();
-                const rawRoom = String(l.room_number || l.room_name || l.room?.number || l.room?.name || '').replace(/^(каб\.?|кабинет)\s*/i, '').trim();
-                const isNdo = NDO_KEYS.some(kw => rawGroup.toLowerCase().includes(kw) || rawRoom.toLowerCase().includes(kw));
+                const rawRoom = String(l.room_number || l.room_name || l.room?.number || l.room?.name || roomMap.get(Number(l.room_id)) || '').replace(/^(каб\.?|кабинет)\s*/i, '').trim();
+                const isNdo = !isEc && NDO_KEYS.some(kw => rawGroup.toLowerCase().includes(kw) || rawRoom.toLowerCase().includes(kw));
 
                 let className = rawClassUnit || rawGroup;
                 if (!isNdo && !rawClassUnit && rawGroup) {
@@ -279,17 +313,21 @@
                     if (mCls) className = mCls[0].replace('_', '-').replace(/\s+/g, '');
                 }
 
+                const rawSub = String(l.subject_name || l.subject?.name || '').trim();
                 const finalStart = sMins || matchedBell?.start || 0;
                 return {
-                    lesson_number: Number(l.study_ordinal || l.lesson_number || matchedBell?.num || (idx + 1)),
+                    lesson_number: isEc
+                        ? Number(matchedBell?.num || l.lesson_number || l.ec_ordinal || (idx + 1))
+                        : Number(l.study_ordinal || l.lesson_number || matchedBell?.num || (idx + 1)),
                     day_number: dNum,
                     class_unit_name: className,
                     group_name: rawGroup || className,
-                    subject_name: String(l.subject_name || l.subject?.name || '').trim(),
+                    subject_name: rawSub,
                     cabinet: isNdo ? '' : rawRoom,
                     time: [Math.floor(finalStart / 60), finalStart % 60],
                     duration: Number(l.duration || matchedBell?.duration || 40),
-                    time_is_ndo: isNdo
+                    time_is_ndo: isNdo,
+                    is_extracurricular: isEc
                 };
             });
 
@@ -316,7 +354,7 @@
             grid[l.lesson_number][l.day_number].push(l);
         });
 
-        const density = (maxNum + (showSubject ? 2 : 0) + (filtered.some(l => (l.class_unit_name.length + (l.subject_name || '').length) > 30) ? 2 : 0) <= 5)
+        const density = (maxNum + (showSubject ? 2 : 0) + (filtered.some(l => (l.class_unit_name.length + (showSubject ? (l.subject_name || '').length : 0)) > 30) ? 2 : 0) <= 5)
             ? "density-spacious" : (maxNum >= 10 ? "density-compact" : "density-comfortable");
 
         let rowsHtml = '', displayNum = 1;
@@ -335,11 +373,12 @@
                 if (!cLs?.length) return `<td class="cell-empty"></td>`;
                 return `<td class="cell-lesson">${cLs.map((l, idx) => {
                     const c = l.class_unit_name || l.group_name || "", s = l.subject_name || "", cab = l.cabinet || "";
-                    const fCls = (c.length + s.length) > 40 ? 'text-micro' : ((c.length + s.length) > 20 ? 'text-small' : '');
+                    const cCls = c.length > 35 ? 'is-micro' : (c.length > 18 ? 'is-small' : '');
+                    const sCls = s.length > 38 ? 'is-micro' : (s.length > 22 ? 'is-small' : '');
                     return `${idx > 0 ? '<div class="lesson-separator"></div>' : ''}
-                        <div class="lesson-wrapper ${fCls}">
-                            ${showSubject && s ? `<div class="subject-name">${s}</div>` : ''}
-                            <div class="class-row"><span class="class-name">${c}</span>${showCabinet && cab ? `<span class="cabinet-name">${cab}</span>` : ''}</div>
+                        <div class="lesson-wrapper">
+                            ${showSubject && s ? `<div class="subject-name ${sCls}">${s}</div>` : ''}
+                            <div class="class-row"><span class="class-name ${cCls}">${c}</span>${showCabinet && cab ? `<span class="cabinet-name">${cab}</span>` : ''}</div>
                         </div>`;
                 }).join('')}</td>`;
             }).join('')}</tr>`;
@@ -358,8 +397,8 @@
             body.density-spacious{padding:15px}body.density-spacious h1{font-size:26px}body.density-spacious th{padding:10px 5px;font-size:15px}body.density-spacious td{padding:14px 6px}body.density-spacious .class-name{font-size:22px}body.density-spacious .subject-name,.density-spacious .cell-time{font-size:15px}body.density-spacious .cabinet-name{font-size:12px}body.density-spacious .col-num{width:45px}body.density-spacious .col-time{width:110px}
             body.density-comfortable{padding:10px}body.density-comfortable h1{font-size:22px}body.density-comfortable th{padding:6px 4px;font-size:13px}body.density-comfortable td{padding:7px 4px}body.density-comfortable .class-name{font-size:17px}body.density-comfortable .subject-name,.density-comfortable .cell-time{font-size:13px}body.density-comfortable .cabinet-name{font-size:11px}body.density-comfortable .col-num{width:40px}body.density-comfortable .col-time{width:100px}
             body.density-compact{padding:5px}body.density-compact h1{font-size:18px}body.density-compact th{padding:4px;font-size:12px}body.density-compact td{padding:3px 4px}body.density-compact .class-name{font-size:14px}body.density-compact .subject-name{font-size:11px}body.density-compact .cabinet-name{font-size:10px}body.density-compact .cell-time{font-size:12px}body.density-compact .col-num{width:35px}body.density-compact .col-time{width:90px}
-            .text-small .class-name{font-size:11px!important;line-height:1.1!important}.text-small .subject-name{font-size:10px!important;line-height:1.1!important}
-            .text-micro .class-name{font-size:9.5px!important;line-height:1.05!important}.text-micro .subject-name{font-size:9px!important;line-height:1.05!important}
+            .class-name.is-small{font-size:11px!important;line-height:1.1!important}.subject-name.is-small{font-size:10px!important;line-height:1.1!important}
+            .class-name.is-micro{font-size:9.5px!important;line-height:1.05!important}.subject-name.is-micro{font-size:9px!important;line-height:1.05!important}
             .lesson-wrapper{display:flex;flex-direction:column;gap:2px;align-items:center;justify-content:center;width:100%}
             .subject-name{font-weight:400;color:#444;line-height:1.15;word-break:break-word}
             .class-row{position:relative;display:flex;align-items:center;justify-content:center;width:100%;box-sizing:border-box}
