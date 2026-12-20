@@ -296,6 +296,19 @@
 
         window.initAboutMe = () => {
             console.log('[МЭШ][tools.js][AboutMe] Инициализирован.');
+            let advancedToolsOn = false;
+            const avUrl = () => chrome.runtime.getURL(advancedToolsOn ? 'icons/Andrusha_alt.png' : 'icons/Andrusha.png');
+            const photoUrl = () => chrome.runtime.getURL(advancedToolsOn ? 'icons/Andreyka_alt.jpg' : 'icons/Andreyka.jpg');
+            const setAdvancedTools = on => {
+                if ((on = on === true) === advancedToolsOn) return;
+                advancedToolsOn = on;
+                const av = document.querySelector('.msh-author-av'), ph = document.querySelector('#msh-abt-modal .mshhlpr-modal-photo img');
+                if (av) av.src = avUrl();
+                if (ph) ph.src = photoUrl();
+                document.getElementById('msh-adv-tools-row')?.setAttribute('aria-checked', String(on));
+            };
+            chrome.storage.local.get('advancedToolsEnabled', r => setAdvancedTools(r.advancedToolsEnabled));
+            chrome.storage.onChanged.addListener((c, a) => { if (a === 'local' && c.advancedToolsEnabled) setAdvancedTools(c.advancedToolsEnabled.newValue); });
             let sch = false;
             new MutationObserver(() => {
                 if (sch) return; sch = true;
@@ -303,7 +316,7 @@
                     const c = document.querySelector('button[data-test-id="schoolButtonChoice"] .Uk9WOebWsBGRQNio, button[data-test-component="schoolButtonChoice"] .Uk9WOebWsBGRQNio');
                     if (c && !c.querySelector('.msh-author-av')) {
                         c.style.cssText = 'overflow:visible;pointer-events:auto;background:transparent;box-shadow:none;';
-                        c.innerHTML = `<img src="${chrome.runtime.getURL('icons/Andrusha.png')}" class="msh-author-av" alt="Об авторе" style="width:44px;height:44px;border-radius:4px;object-fit:cover;cursor:pointer;pointer-events:auto;transition:transform .25s;border:none;display:block;position:relative;z-index:100;outline:none">`;
+                        c.innerHTML = `<img src="${avUrl()}" class="msh-author-av" alt="Об авторе" style="width:44px;height:44px;border-radius:4px;object-fit:cover;cursor:pointer;pointer-events:auto;transition:transform .25s;border:none;display:block;position:relative;z-index:100;outline:none">`;
                         const img = c.querySelector('.msh-author-av');
                         img.onmouseover = () => img.style.transform = 'scale(1.4) translateY(-2px)';
                         img.onmouseout = () => img.style.transform = 'none';
@@ -313,9 +326,17 @@
                             document.getElementById('msh-abt-modal')?.remove();
                             let v = 'v.1.0'; try { const m = chrome.runtime.getManifest(); v = m.version_name || `v.${m.version}`; } catch(e){}
                             const ov = document.createElement('div'); ov.id = 'msh-abt-modal'; ov.className = 'mshhlpr-modal-overlay';
-                            ov.innerHTML = `<div class="mshhlpr-modal-content"><div class="mshhlpr-modal-header"><span>✨ Об авторе расширения</span><button class="mshhlpr-modal-close">&times;</button></div><div class="mshhlpr-modal-body"><div class="mshhlpr-modal-info"><div class="mshhlpr-modal-subtitle">Создатель «МЭШ Помогатора»</div><div class="mshhlpr-modal-title">Храмцов Андрей<br>Константинович</div><div class="mshhlpr-modal-badges"><span class="mshhlpr-badge mshhlpr-badge-green">👨‍🏫 Учитель информатики (МАОУ СОШ №5 г. Балашиха)</span><span class="mshhlpr-badge mshhlpr-badge-blue">🎓 Магистрант ГУП (бывш. МГОУ)</span></div><div class="mshhlpr-modal-desc" style="padding-top:15px;border-top:1px solid #eee;margin-top:15px">Разработано как часть дипломной работы, но главная<br>цель проекта — <b>избавить коллег от рутины</b>.<br>Расширение автоматизирует скучные процессы,<br>дополняет интерфейс и возвращает вам время для<br>творчества и реальной работы с детьми!</div><div class="mshhlpr-modal-contacts">Вы можете выразить поддержку автору по ссылке:<br><a href="https://vk.com/dyusha_sweet" target="_blank" class="mshhlpr-vk-link">VK: @dyusha_sweet</a></div></div><div class="mshhlpr-modal-photo"><img src="${chrome.runtime.getURL('icons/Andreyka.jpg')}" alt="Автор"></div></div><div class="mshhlpr-modal-footer"><span>Сделано с ❤️ для коллег</span><span class="mshhlpr-modal-version">МЭШ Помогатор ${v}</span></div></div>`;
+                            ov.innerHTML = `<div class="mshhlpr-modal-content"><div class="mshhlpr-modal-header"><span>✨ Об авторе расширения</span><button class="mshhlpr-modal-close">&times;</button></div><div class="mshhlpr-modal-body"><div class="mshhlpr-modal-info"><div class="mshhlpr-modal-subtitle">Создатель «МЭШ Помогатора»</div><div class="mshhlpr-modal-title">Храмцов Андрей<br>Константинович</div><div class="mshhlpr-modal-badges"><span class="mshhlpr-badge mshhlpr-badge-green">👨‍🏫 Учитель информатики (МАОУ СОШ №5 г. Балашиха)</span><span class="mshhlpr-badge mshhlpr-badge-blue">🎓 Магистрант ГУП (бывш. МГОУ)</span></div><div class="mshhlpr-modal-desc" style="padding-top:15px;border-top:1px solid #eee;margin-top:15px">Разработано как часть дипломной работы, но главная<br>цель проекта — <b>избавить коллег от рутины</b>.<br>Расширение автоматизирует скучные процессы,<br>дополняет интерфейс и возвращает вам время для<br>творчества и реальной работы с детьми!</div><div class="mshhlpr-modal-contacts">Вы можете выразить поддержку автору по ссылке:<br><a href="https://vk.com/dyusha_sweet" target="_blank" class="mshhlpr-vk-link">VK: @dyusha_sweet</a></div></div><div class="mshhlpr-modal-photo"><img src="${photoUrl()}" alt="Автор"></div></div><div class="mshhlpr-modal-footer"><span>Сделано с ❤️ для коллег</span><div class="mshhlpr-modal-footer-right"><button type="button" class="mshhlpr-adv-disclosure-btn" id="msh-adv-disclosure-btn" aria-expanded="false"><span>Дополнительные инструменты</span><span class="mshhlpr-adv-disclosure-arrow">▾</span></button><span class="mshhlpr-modal-version">МЭШ Помогатор ${v}</span></div></div><div class="mshhlpr-adv-tools-panel mshhlpr-hidden" id="msh-adv-tools-panel"><button type="button" class="mshhlpr-universal-toggle-btn mshhlpr-adv-tools-row" id="msh-adv-tools-row" role="switch" aria-checked="${advancedToolsOn}"><span class="mshhlpr-universal-toggle-text">Расширенные инструменты</span><span class="mshhlpr-ios-switch"><span class="mshhlpr-ios-slider"></span></span></button><div class="mshhlpr-adv-tools-disclaimer">⚠️ Экспериментальные функции для опытных пользователей. Раздел находится в разработке — включайте только если точно понимаете, зачем он вам нужен.</div></div></div>`;
                             document.body.appendChild(ov);
                             const cls = () => ov.remove(); ov.querySelector('.mshhlpr-modal-close').onclick = cls; ov.onclick = ev => ev.target === ov && cls();
+                            const discBtn = ov.querySelector('#msh-adv-disclosure-btn');
+                            discBtn.onclick = () => discBtn.setAttribute('aria-expanded', String(!ov.querySelector('#msh-adv-tools-panel').classList.toggle('mshhlpr-hidden')));
+                            ov.querySelector('#msh-adv-tools-row').onclick = ev => {
+                                ev.stopPropagation();
+                                const next = !advancedToolsOn;
+                                chrome.storage.local.set({ advancedToolsEnabled: next });
+                                setAdvancedTools(next);
+                            };
                         }, true);
 
                         // Запускаем проверку обновлений

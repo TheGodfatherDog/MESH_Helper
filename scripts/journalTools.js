@@ -14,7 +14,7 @@ window.initJournalTools = function () {
     let schoolRounding = null;
     let schoolRoundingAid = null;
     let classCache = { groupId: null, aid: null, classUnitId: null, className: "", mentorName: "", groupData: null, profiles: [], absentIds: [], isLoaded: false, isLoading: false, promise: null, classLevelId: null };
-    let rouletteState = { participants: [], excluded: [], currentRotation: 0, isSpinning: false };
+    let rouletteState = { groupId: null, participants: [], excluded: [], manualExcluded: new Set(), currentRotation: 0, isSpinning: false };
     let schoolCatalogCache = {
         profileId: null,
         schoolId: null,
@@ -34,6 +34,7 @@ window.initJournalTools = function () {
     let valCache = { grp: null };
     let cellMarksCache = {}, isMuted = false;
 
+    let advancedToolsOn = false;
     let changesCfg = { isActive: false };
     let changesState = { groupId: null, loading: false, loaded: false, logsLoading: false, abortCtrl: null, cellMap: new Map(), cellByLesson: new Map(), lessonCellMap: new Map(), lessonDates: new Map(), statusText: "", lastLogSig: "" };
 
@@ -788,141 +789,588 @@ window.initJournalTools = function () {
         async function russianRoulette() {
             if (!classCache.isLoaded) return meshToast('Списки загружаются...', 'info');
             const KEY = `mesh_roulette_${classCache.groupId}`;
-            const past = JSON.parse(sessionStorage.getItem(KEY) || '[]');
-            const recent = past.filter(w => Date.now() - w.time < 2400000).map(w => String(w.id));
-            
-            const previouslyExcludedIds = new Set([
-                ...recent,
-                ...rouletteState.excluded.map(p => String(p.id))
-            ]);
+            if (rouletteState.groupId !== classCache.groupId) {
+                rouletteState.groupId = classCache.groupId;
+                rouletteState.participants = [];
+                rouletteState.excluded = [];
+                rouletteState.manualExcluded = new Set();
+            }
 
-            const customIn = rouletteState.participants.filter(p => String(p.id).startsWith('c_'));
-            const customOut = rouletteState.excluded.filter(p => String(p.id).startsWith('c_'));
+            const getRecentIds = () => {
+                try {
+                    const past = JSON.parse(sessionStorage.getItem(KEY) || '[]');
+                    return new Set(past.filter(w => Date.now() - w.time < 2400000).map(w => String(w.id)));
+                } catch { return new Set(); }
+            };
+            const removeRecentId = (id) => {
+                try {
+                    const past = JSON.parse(sessionStorage.getItem(KEY) || '[]');
+                    sessionStorage.setItem(KEY, JSON.stringify(past.filter(w => String(w.id) !== String(id))));
+                } catch {}
+            };
+            const getCustoms = () => ({
+                inList: rouletteState.participants.filter(p => String(p.id).startsWith('c_')),
+                outList: rouletteState.excluded.filter(p => String(p.id).startsWith('c_'))
+            });
+            const escHtml = (s) => String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
             rouletteState.currentRotation = 0;
             rouletteState.isSpinning = false;
-            
-            const { ov } = createModal('90vw', `
-                <div style="display:flex;flex-direction:row;background:#2c3e50;color:#fff;overflow:hidden;height:85vh;max-height:85vh;">
-                    <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:space-between;position:relative;padding:15px;min-width:0;min-height:0;">
-                        <button class="mshhlpr-modal-close" style="position:absolute;top:10px;left:15px;color:#fff;border:none;background:0 0;font-size:28px;cursor:pointer;z-index:100">×</button>
-                        
-                        <div style="flex:1;width:100%;display:flex;justify-content:center;align-items:center;position:relative;min-height:0;margin-bottom:10px;">
-                            <div style="position:relative;height:100%;aspect-ratio:1;max-height:100%;max-width:100%;display:flex;align-items:center;justify-content:center;">
-                                <canvas id="mesh-wheel-canvas" width="800" height="800" style="width:100%;height:100%;max-height:100%;object-fit:contain;border-radius:50%;border:6px solid #f39c12;transition:transform 7s cubic-bezier(.1,.9,.2,1);box-shadow:0 0 30px rgba(0,0,0,.6)"></canvas>
-                                <div style="position:absolute;top:50%;right:-25px;transform:translateY(-50%);border-top:20px solid transparent;border-bottom:20px solid transparent;border-right:40px solid #e74c3c;z-index:10;filter:drop-shadow(-3px 0 3px rgba(0,0,0,.6))"></div>
+
+            const minMarks = valCache.classMinMarks?.[classCache.groupId] ?? valCfg?.minMarks ?? (detectWeeklyLessons() === 1 ? 3 : 5);
+            const classBadge = classCache.className ? `<span class="mshhlpr-ag-header-badge">Класс ${classCache.className}</span>` : '';
+
+            const { ov, close: rawClose } = createModal('min(1140px, 94vw)', `
+                <div class="mshhlpr-modal-header">
+                    <div class="mshhlpr-rl-header-left">
+                        <span>🎡 Рулетка</span>
+                        ${classBadge}
+                    </div>
+                    <button class="mshhlpr-modal-close" title="Закрыть">&times;</button>
+                </div>
+                <div class="mshhlpr-rl-layout">
+                    <div class="mshhlpr-rl-stage">
+                        <canvas id="mesh-confetti-canvas"></canvas>
+                        <div class="mshhlpr-rl-wheel-area">
+                            <div class="mshhlpr-rl-wheel-wrap">
+                                <canvas id="mesh-wheel-canvas" width="1000" height="1000"></canvas>
+                                <svg class="mshhlpr-rl-pointer" viewBox="0 0 48 34" aria-hidden="true">
+                                    <path d="M2 17 L34 4 Q45 4 45 17 Q45 30 34 30 Z" fill="#dc2626" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round"/>
+                                    <circle cx="35" cy="17" r="4" fill="#ffffff"/>
+                                </svg>
                             </div>
                         </div>
-
-                        <div style="display:flex;flex-direction:column;align-items:center;gap:10px;flex-shrink:0;">
-                            <div id="mesh-roulette-winner" style="font-size:26px;font-weight:700;color:#ecf0f1;text-align:center;min-height:32px;">⏳ Сверка отсутствующих...</div>
-                            <div><button id="mesh-roulette-spin" style="font-size:18px;padding:10px 40px;background-color:#27ae60;color:#fff;border:none;border-radius:6px;font-weight:700;cursor:not-allowed;opacity:0.6;transition:.2s" disabled>Крутить!</button></div>
+                        <div class="mshhlpr-rl-footer-bar">
+                            <div id="mesh-roulette-winner">⏳ Сверка отсутствующих...</div>
+                            <button id="mesh-roulette-spin" class="mshhlpr-rl-spin-btn" disabled>Крутить!</button>
                         </div>
                     </div>
-                    <div style="width:340px;background:#1a252f;border-left:2px solid #34495e;display:flex;flex-direction:column;padding:15px;flex-shrink:0;">
-                        <h3 style="margin-top:0;margin-bottom:15px;border-bottom:1px solid #34495e;padding-bottom:10px">Управление</h3>
-                        <div style="display:flex;margin-bottom:15px;gap:5px"><input type="text" id="mesh-r-custom" placeholder="Имя..." style="flex:1;padding:8px;border-radius:4px;border:none;outline:0;background:#34495e;color:#fff"><button id="mesh-r-add" style="background:#27ae60;border:none;border-radius:4px;color:#fff;cursor:pointer;padding:0 15px">➕</button></div>
-                        <h4 style="color:#2ecc71;margin-bottom:10px">В колесе (<span id="c-in">0</span>)</h4><ul id="mesh-r-in" style="flex:1;overflow-y:auto;list-style:none;padding:0;margin:0 0 15px"></ul>
-                        <h4 style="color:#e74c3c;margin-bottom:10px">Выбывшие (<span id="c-out">0</span>)</h4><ul id="mesh-r-out" style="flex:1;overflow-y:auto;list-style:none;padding:0;margin:0"></ul>
+                    <div class="mshhlpr-rl-panel">
+                        <div class="mshhlpr-rl-presets">
+                            <button type="button" class="mshhlpr-rl-preset" data-preset="all">Весь класс</button>
+                            <button type="button" class="mshhlpr-rl-preset" data-preset="present">Без отсутствующих</button>
+                            <button type="button" class="mshhlpr-rl-preset" data-preset="few_marks" title="Меньше ${minMarks} оценок">Мало оценок</button>
+                            <button type="button" class="mshhlpr-rl-preset" data-preset="lowest_5">5 с низким баллом</button>
+                        </div>
+                        <div class="mshhlpr-rl-add-row">
+                            <input type="text" id="mesh-r-custom" class="mshhlpr-input" placeholder="Добавить имя...">
+                            <button type="button" id="mesh-r-add" class="mshhlpr-rl-add-btn" title="Добавить">＋</button>
+                        </div>
+                        <div class="mshhlpr-rl-list-head is-in"><span>В колесе</span><span id="c-in">0</span></div>
+                        <ul id="mesh-r-in" class="mshhlpr-rl-list"></ul>
+                        <div class="mshhlpr-rl-list-head"><span>Выбывшие</span><span id="c-out">0</span></div>
+                        <ul id="mesh-r-out" class="mshhlpr-rl-list"></ul>
                     </div>
                 </div>
             `, 'hidden');
 
-            const canvas = ov.querySelector('#mesh-wheel-canvas'), spinBtn = ov.querySelector('#mesh-roulette-spin'), winnerTxt = ov.querySelector('#mesh-roulette-winner');
-            let pending = false;
-            const reset = () => { canvas.style.transition = 'none'; rouletteState.currentRotation = 0; canvas.style.transform = `rotate(0deg)`; void canvas.offsetHeight; canvas.style.transition = 'transform 7s cubic-bezier(.1,.9,.2,1)'; pending = false; };
-            
-            function upLists() {
-                const cin = document.getElementById('c-in'), cout = document.getElementById('c-out');
-                if (cin) cin.innerText = rouletteState.participants.length; 
-                if (cout) cout.innerText = rouletteState.excluded.length;
-                const li = (p,i,o) => `<li style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;background:rgba(255,255,255,${o?'.05':'.1'});padding:6px 12px;border-radius:6px;font-size:14px;${o?'color:#95a5a6':''}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${p.shortName}</span> <button data-idx="${i}" class="msh-rb ${o?'o':'i'}" style="background:0 0;border:none;color:${o?'#2ecc71':'#e74c3c'};cursor:pointer;font-size:14px">${o?'🔄':'❌'}</button></li>`;
-                const rin = document.getElementById('mesh-r-in'), rout = document.getElementById('mesh-r-out');
-                if (rin) rin.innerHTML = rouletteState.participants.map((p,i) => li(p,i,0)).join(''); 
-                if (rout) rout.innerHTML = rouletteState.excluded.map((p,i) => li(p,i,1)).join('');
-                document.querySelectorAll('.msh-rb').forEach(b => b.onclick = e => { if (rouletteState.isSpinning) return; const o = e.target.classList.contains('o'), idx = e.target.dataset.idx; if(o) rouletteState.participants.push(rouletteState.excluded.splice(idx,1)[0]); else rouletteState.excluded.push(rouletteState.participants.splice(idx,1)[0]); if (!rouletteState.isSpinning) reset(); upAll(); });
-                if (rouletteState.participants.length && !rouletteState.isSpinning) {
-                    spinBtn.style.display = 'inline-block';
-                    spinBtn.disabled = false;
-                    spinBtn.style.opacity = '1';
-                    spinBtn.style.cursor = 'pointer';
-                }
-            }
-            function draw(cvs, p) {
-                const ctx = cvs.getContext('2d'), cx = cvs.width/2, r = cx, n = p.length; ctx.clearRect(0,0,cvs.width,cvs.height); ctx.textBaseline = 'middle';
-                if (!n) { ctx.beginPath(); ctx.arc(cx,cx,r,0,2*Math.PI); ctx.fillStyle='#34495e'; ctx.fill(); ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.font='bold 36px sans-serif'; ctx.fillText('Нет учеников',cx,cx); return; }
-                const arc = 2*Math.PI/n, cols = ['#e74c3c','#f39c12','#2ecc71','#3498db','#9b59b6','#1abc9c','#d35400','#2980b9'];
-                for (let i=0; i<n; i++) { 
-                    const a = i*arc; 
-                    ctx.beginPath(); 
-                    ctx.moveTo(cx,cx); 
-                    ctx.arc(cx,cx,r,a,a+arc); 
-                    ctx.fillStyle = (n%cols.length!==0 && i===n-1 && cols[i%cols.length]===cols[0]) ? '#8e44ad' : cols[i%cols.length]; 
-                    ctx.fill(); 
-                    ctx.strokeStyle = '#2c3e50'; 
-                    ctx.lineWidth = 3; 
-                    ctx.stroke(); 
-                    
-                    ctx.save(); 
-                    ctx.translate(cx,cx); 
-                    ctx.rotate(a+arc/2); 
-                    ctx.textAlign = 'right'; 
-                    ctx.fillStyle = '#fff'; 
-                    ctx.font = `bold ${n>25?16:n>15?20:26}px sans-serif`; 
-                    ctx.shadowColor = 'rgba(0,0,0,.6)'; 
-                    ctx.shadowBlur = 5; 
-                    ctx.fillText(p[i].shortName, r-40, 0); 
-                    ctx.restore(); 
-                }
-                ctx.beginPath(); ctx.arc(cx,cx,r*.1,0,2*Math.PI); ctx.fillStyle='#ecf0f1'; ctx.fill(); ctx.lineWidth=5; ctx.stroke();
-            }
-            const upAll = () => { upLists(); draw(canvas, rouletteState.participants); };
+            ov.classList.add('mshhlpr-rl-overlay');
+            const modalBox = ov.querySelector('.mshhlpr-modal-content');
+            if (modalBox) modalBox.classList.add('mshhlpr-rl-modal');
 
-            ov.querySelector('#mesh-r-add').onclick = () => { const v = ov.querySelector('#mesh-r-custom').value.trim(); if (v) { rouletteState.participants.push({ id: 'c_'+Date.now(), name: v, shortName: v }); ov.querySelector('#mesh-r-custom').value = ''; if (!rouletteState.isSpinning) reset(); upAll(); } };
-            
-            spinBtn.onclick = () => {
-                if (rouletteState.isSpinning || !rouletteState.participants.length) return;
-                if (pending) { upAll(); reset(); }
-                rouletteState.isSpinning = true; winnerTxt.innerText = 'Вращение...'; winnerTxt.style.color = '#fff'; spinBtn.style.opacity = '.5'; spinBtn.style.cursor = 'not-allowed';
-                const wIdx = Math.floor(Math.random() * rouletteState.participants.length), win = rouletteState.participants[wIdx];
-                const arc = 360/rouletteState.participants.length, targetA = (wIdx*arc) + arc/2;
-                rouletteState.currentRotation += 3600;
-                let diff = (360 - targetA)%360 - rouletteState.currentRotation%360;
-                rouletteState.currentRotation += (diff < 0 ? diff+360 : diff) + (Math.random()-.5)*arc*.8;
-                canvas.style.transform = `rotate(${rouletteState.currentRotation}deg)`;
-                setTimeout(() => {
-                    winnerTxt.innerHTML = `🎉 ${win.name} 🎉`; winnerTxt.style.color = '#f1c40f';
-                    if (!String(win.id).startsWith('c_')) { const p = JSON.parse(sessionStorage.getItem(KEY)||'[]'); p.push({id: String(win.id), time:Date.now()}); sessionStorage.setItem(KEY, JSON.stringify(p)); }
-                    rouletteState.excluded.push(rouletteState.participants.splice(wIdx,1)[0]);
-                    rouletteState.isSpinning = false; pending = true; upLists();
-                    spinBtn.style.opacity = '1'; spinBtn.style.cursor = 'pointer'; spinBtn.innerText = rouletteState.participants.length ? 'Крутить дальше' : ''; spinBtn.style.display = rouletteState.participants.length ? 'inline-block' : 'none';
-                }, 7000);
+            const canvas = ov.querySelector('#mesh-wheel-canvas');
+            const confettiCanvas = ov.querySelector('#mesh-confetti-canvas');
+            const pointerEl = ov.querySelector('.mshhlpr-rl-pointer');
+            const spinBtn = ov.querySelector('#mesh-roulette-spin');
+            const winnerTxt = ov.querySelector('#mesh-roulette-winner');
+            const customInput = ov.querySelector('#mesh-r-custom');
+            const presetBtns = Array.from(ov.querySelectorAll('.mshhlpr-rl-preset'));
+            const stageEl = ov.querySelector('.mshhlpr-rl-stage');
+
+            const PALETTE = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16', '#f97316', '#6366f1'];
+            let absSet = new Set((classCache.absentIds || []).map(String));
+            let angle = 0, vel = 0, spinDecay = 0.45, pointerAngle = 0, pointerVel = 0, lastPinIdx = null, pending = false;
+            let rafId = 0, lastFrame = 0, audioCtx = null, audioUnlocked = false, confettiParticles = [], confettiRaf = 0;
+            let activePointerId = null, dragging = false, dragMoved = 0, lastDragAngle = 0, dragSamples = [];
+
+            const onKeyDown = (e) => {
+                if (!document.body.contains(ov)) { cleanup(); return; }
+                if (e.key === 'Escape') { e.preventDefault(); close(); }
+                else if (e.code === 'Space' && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
+                    e.preventDefault();
+                    startSpin();
+                }
             };
+            const cleanup = () => {
+                document.removeEventListener('keydown', onKeyDown);
+                if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+                if (confettiRaf) { cancelAnimationFrame(confettiRaf); confettiRaf = 0; }
+                if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; audioUnlocked = false; }
+            };
+            document.addEventListener('keydown', onKeyDown);
+            const close = () => { cleanup(); rawClose(); };
+            ov.onclick = e => { if (e.target === ov) close(); };
+            const closeBtn = ov.querySelector('.mshhlpr-modal-close');
+            if (closeBtn) closeBtn.onclick = close;
+
+            const ensureAudio = () => {
+                try {
+                    const AC = window.AudioContext || window.webkitAudioContext;
+                    if (!AC) return null;
+                    if (!audioCtx) audioCtx = new AC();
+                    if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
+                    if (!audioUnlocked) {
+                        const buf = audioCtx.createBuffer(1, 1, 22050);
+                        const src = audioCtx.createBufferSource();
+                        src.buffer = buf;
+                        src.connect(audioCtx.destination);
+                        src.start(0);
+                        audioUnlocked = true;
+                    }
+                    return audioCtx;
+                } catch { return null; }
+            };
+
+            const playTick = (speed = 10) => {
+                const ctx = audioCtx;
+                if (!ctx || ctx.state !== 'running') return;
+                const now = ctx.currentTime;
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(Math.min(1050, 700 + speed * 14), now);
+                osc.frequency.exponentialRampToValueAtTime(320, now + 0.025);
+                gain.gain.setValueAtTime(0.14, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.028);
+            };
+
+            const getSector = () => {
+                const n = rouletteState.participants.length;
+                if (!n) return -1;
+                const tau = Math.PI * 2;
+                const norm = (((-angle) % tau) + tau) % tau;
+                return Math.floor(norm / (tau / n)) % n;
+            };
+
+            const getPinIdx = () => {
+                const n = rouletteState.participants.length;
+                return n ? Math.floor((-angle) / ((Math.PI * 2) / n)) : null;
+            };
+
+            const setActivePreset = (mode) => {
+                presetBtns.forEach(b => b.classList.toggle('is-active', !!mode && b.dataset.preset === mode));
+            };
+
+            const applyTransform = () => {
+                canvas.style.transform = `rotate(${angle}rad)`;
+                rouletteState.currentRotation = (angle * 180) / Math.PI;
+                pointerEl.style.transform = `translateY(-50%) rotate(${pointerAngle}deg)`;
+            };
+
+            const checkSectorTick = (speed) => {
+                const pin = getPinIdx();
+                if (pin !== null && lastPinIdx !== null && pin !== lastPinIdx) {
+                    playTick(Math.abs(speed));
+                    const kick = Math.min(28, Math.max(14, Math.abs(speed) * 1.4));
+                    pointerAngle = speed >= 0 ? -kick : kick;
+                    pointerVel = 0;
+                }
+                lastPinIdx = pin;
+            };
+
+            const launchConfetti = () => {
+                const w = confettiCanvas.width = stageEl.clientWidth || 600;
+                const h = confettiCanvas.height = stageEl.clientHeight || 500;
+                const ctx = confettiCanvas.getContext('2d');
+                confettiParticles = Array.from({ length: 70 }, () => ({
+                    x: w * 0.5 + (Math.random() - 0.5) * 80,
+                    y: h * 0.5 + (Math.random() - 0.5) * 40,
+                    vx: (Math.random() - 0.5) * 11,
+                    vy: -Math.random() * 11 - 4,
+                    size: 6 + Math.random() * 6,
+                    color: PALETTE[Math.floor(Math.random() * PALETTE.length)],
+                    rot: Math.random() * Math.PI * 2,
+                    vrot: (Math.random() - 0.5) * 0.3,
+                    life: 1
+                }));
+                if (confettiRaf) cancelAnimationFrame(confettiRaf);
+                const start = performance.now();
+                const step = (now) => {
+                    if (!document.body.contains(ov)) { confettiRaf = 0; return; }
+                    const elapsed = now - start;
+                    ctx.clearRect(0, 0, w, h);
+                    let alive = 0;
+                    for (const p of confettiParticles) {
+                        p.vy += 0.28;
+                        p.x += p.vx;
+                        p.y += p.vy;
+                        p.rot += p.vrot;
+                        p.life = Math.max(0, 1 - elapsed / 2600);
+                        if (p.life > 0 && p.y < h + 30) {
+                            alive++;
+                            ctx.save();
+                            ctx.globalAlpha = p.life;
+                            ctx.translate(p.x, p.y);
+                            ctx.rotate(p.rot);
+                            ctx.fillStyle = p.color;
+                            ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+                            ctx.restore();
+                        }
+                    }
+                    if (alive && elapsed < 2600) confettiRaf = requestAnimationFrame(step);
+                    else { ctx.clearRect(0, 0, w, h); confettiRaf = 0; }
+                };
+                confettiRaf = requestAnimationFrame(step);
+            };
+
+            const drawWheel = (list) => {
+                const ctx = canvas.getContext('2d');
+                const size = canvas.width, cx = size / 2, r = 478, n = list.length;
+                ctx.clearRect(0, 0, size, size);
+                ctx.textBaseline = 'middle';
+
+                if (!n) {
+                    ctx.beginPath();
+                    ctx.arc(cx, cx, r, 0, Math.PI * 2);
+                    ctx.fillStyle = '#f1f5f9';
+                    ctx.fill();
+                    ctx.strokeStyle = '#cbd5e1';
+                    ctx.lineWidth = 4;
+                    ctx.stroke();
+                    ctx.textAlign = 'center';
+                    ctx.fillStyle = '#64748b';
+                    ctx.font = '700 40px "Segoe UI", Roboto, sans-serif';
+                    ctx.fillText('Нет учеников', cx, cx);
+                    return;
+                }
+
+                const arc = (Math.PI * 2) / n;
+                for (let i = 0; i < n; i++) {
+                    const a = i * arc;
+                    ctx.beginPath();
+                    ctx.moveTo(cx, cx);
+                    ctx.arc(cx, cx, r, a, a + arc);
+                    ctx.closePath();
+                    let color = PALETTE[i % PALETTE.length];
+                    if (n > 1 && n % PALETTE.length !== 0 && i === n - 1 && color === PALETTE[0]) color = PALETTE[2];
+                    ctx.fillStyle = color;
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+                    ctx.lineWidth = 3;
+                    ctx.stroke();
+
+                    ctx.save();
+                    ctx.translate(cx, cx);
+                    ctx.rotate(a + arc / 2);
+                    ctx.textAlign = 'right';
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = `700 ${n > 28 ? 20 : n > 18 ? 25 : n > 10 ? 31 : 38}px "Segoe UI", Roboto, sans-serif`;
+                    ctx.shadowColor = 'rgba(15, 23, 42, 0.45)';
+                    ctx.shadowBlur = 6;
+                    ctx.fillText(list[i].shortName, r - 38, 0, r * 0.62);
+                    ctx.restore();
+                }
+
+                // Внешний обод и пины на границах секторов
+                ctx.beginPath();
+                ctx.arc(cx, cx, r, 0, Math.PI * 2);
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 8;
+                ctx.stroke();
+
+                for (let i = 0; i < n; i++) {
+                    const a = i * arc;
+                    const px = cx + Math.cos(a) * r;
+                    const py = cx + Math.sin(a) * r;
+                    ctx.beginPath();
+                    ctx.arc(px, py, n > 30 ? 4 : 6, 0, Math.PI * 2);
+                    ctx.fillStyle = '#f8fafc';
+                    ctx.fill();
+                    ctx.strokeStyle = '#64748b';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                }
+
+                // Центральный хаб
+                ctx.beginPath();
+                ctx.arc(cx, cx, 52, 0, Math.PI * 2);
+                ctx.fillStyle = '#ffffff';
+                ctx.fill();
+                ctx.strokeStyle = '#2e7d32';
+                ctx.lineWidth = 6;
+                ctx.stroke();
+                ctx.fillStyle = '#2e7d32';
+                ctx.font = '700 30px "Segoe UI", Roboto, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('▶', cx + 3, cx + 1);
+            };
+
+            const syncSpinBtn = () => {
+                const ok = rouletteState.participants.length > 0 && !rouletteState.isSpinning;
+                spinBtn.disabled = !ok;
+                spinBtn.textContent = pending && ok ? 'Крутить дальше' : 'Крутить!';
+            };
+
+            const upLists = () => {
+                const cin = ov.querySelector('#c-in'), cout = ov.querySelector('#c-out');
+                if (cin) cin.textContent = rouletteState.participants.length;
+                if (cout) cout.textContent = rouletteState.excluded.length;
+
+                const renderItem = (p, i, out) => {
+                    const isAbs = out && absSet.has(String(p.id));
+                    return `<li class="mshhlpr-rl-item${out ? ' is-out' : ''}">
+                        <span class="mshhlpr-rl-item-name" title="${escHtml(p.name)}">${escHtml(p.shortName)}</span>
+                        ${isAbs ? '<span class="mshhlpr-rl-abs-tag" title="Отсутствует сегодня">Н</span>' : ''}
+                        <button type="button" data-idx="${i}" class="mshhlpr-rl-item-btn msh-rb ${out ? 'o' : 'i'}" title="${out ? 'Вернуть в колесо' : 'Убрать'}">${out ? '↩' : '✕'}</button>
+                    </li>`;
+                };
+                const rin = ov.querySelector('#mesh-r-in'), rout = ov.querySelector('#mesh-r-out');
+                if (rin) rin.innerHTML = rouletteState.participants.map((p, i) => renderItem(p, i, false)).join('');
+                if (rout) rout.innerHTML = rouletteState.excluded.map((p, i) => renderItem(p, i, true)).join('');
+
+                ov.querySelectorAll('.msh-rb').forEach(b => b.onclick = () => {
+                    if (rouletteState.isSpinning) return;
+                    const out = b.classList.contains('o');
+                    const idx = Number(b.dataset.idx);
+                    if (out) {
+                        const item = rouletteState.excluded.splice(idx, 1)[0];
+                        rouletteState.participants.push(item);
+                        rouletteState.manualExcluded.delete(String(item.id));
+                        removeRecentId(String(item.id));
+                    } else {
+                        const item = rouletteState.participants.splice(idx, 1)[0];
+                        rouletteState.excluded.push(item);
+                        rouletteState.manualExcluded.add(String(item.id));
+                    }
+                    setActivePreset(null);
+                    pending = false;
+                    upAll();
+                });
+                syncSpinBtn();
+            };
+
+            const resetWheel = () => {
+                angle = 0; vel = 0; pointerAngle = 0; pointerVel = 0; pending = false;
+                lastPinIdx = getPinIdx();
+                applyTransform();
+            };
+
+            const upAll = () => {
+                upLists();
+                drawWheel(rouletteState.participants);
+                lastPinIdx = getPinIdx();
+                applyTransform();
+            };
+
+            const finishSpin = () => {
+                rouletteState.isSpinning = false;
+                vel = 0;
+                canvas.classList.remove('is-spinning');
+                const idx = getSector();
+                const win = rouletteState.participants[idx];
+                if (!win) { syncSpinBtn(); return; }
+                winnerTxt.textContent = `🎉 ${win.name} 🎉`;
+                winnerTxt.classList.add('is-win');
+                if (!String(win.id).startsWith('c_')) {
+                    const p = JSON.parse(sessionStorage.getItem(KEY) || '[]');
+                    p.push({ id: String(win.id), time: Date.now() });
+                    sessionStorage.setItem(KEY, JSON.stringify(p));
+                }
+                rouletteState.excluded.push(rouletteState.participants.splice(idx, 1)[0]);
+                pending = true;
+                upLists();
+                launchConfetti();
+            };
+
+            const ensureLoop = () => {
+                if (rafId) return;
+                lastFrame = performance.now();
+                const tick = (now) => {
+                    if (!document.body.contains(ov)) { cleanup(); return; }
+                    const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
+                    lastFrame = now;
+
+                    if (rouletteState.isSpinning) {
+                        angle += vel * dt;
+                        vel *= Math.pow(spinDecay, dt);
+                        if (Math.abs(vel) < 2.5) {
+                            const next = Math.abs(vel) - 0.38 * dt;
+                            vel = next <= 0 ? 0 : Math.sign(vel) * next;
+                        }
+                        checkSectorTick(vel);
+                        if (Math.abs(vel) < 0.04) finishSpin();
+                    }
+
+                    // Пружина живой стрелки
+                    pointerVel += (-260 * pointerAngle - 22 * pointerVel) * dt;
+                    pointerAngle += pointerVel * dt;
+                    applyTransform();
+
+                    if (rouletteState.isSpinning || Math.abs(pointerAngle) > 0.08 || Math.abs(pointerVel) > 0.5) {
+                        rafId = requestAnimationFrame(tick);
+                    } else {
+                        pointerAngle = 0; pointerVel = 0;
+                        applyTransform();
+                        rafId = 0;
+                    }
+                };
+                rafId = requestAnimationFrame(tick);
+            };
+
+            const startSpin = (initialVel) => {
+                if (rouletteState.isSpinning || !rouletteState.participants.length) return;
+                ensureAudio();
+                if (pending) {
+                    drawWheel(rouletteState.participants);
+                    pending = false;
+                    lastPinIdx = getPinIdx();
+                }
+                rouletteState.isSpinning = true;
+                canvas.classList.add('is-spinning');
+                winnerTxt.classList.remove('is-win');
+                winnerTxt.textContent = 'Вращение...';
+                if (typeof initialVel === 'number') {
+                    vel = initialVel;
+                    spinDecay = 0.45;
+                } else {
+                    vel = 11 + Math.random() * 21;
+                    spinDecay = 0.40 + Math.random() * 0.14;
+                }
+                lastPinIdx = getPinIdx();
+                syncSpinBtn();
+                ensureLoop();
+            };
+
+            const getJournalStats = () => {
+                const map = new Map();
+                document.querySelectorAll('.f0eMcueVzidF1N9SAffu').forEach(r => {
+                    const mc = r.querySelector('div[data-test-id^="markCell-"], div[data-test-component^="markCell-"]');
+                    const stId = mc ? getTestId(mc).match(/markCell-(\d+)_/)?.[1] : null;
+                    let prof = stId ? classCache.profiles.find(p => String(p.id) === stId) : null;
+                    if (!prof) {
+                        const nm = (r.querySelector('td span[title]')?.childNodes[0]?.nodeValue || r.querySelector('td span[title]')?.textContent || '').trim();
+                        if (nm) prof = classCache.profiles.find(p => p.name === nm || p.shortName === nm || nm.startsWith(p.shortName));
+                    }
+                    if (!prof) return;
+                    const d = analyzeStudentRow(r, false);
+                    map.set(String(prof.id), { marksCount: d.marksCount, avg: d.avg });
+                });
+                return map;
+            };
+
+            const applyPreset = (mode, isInit = false) => {
+                if (rouletteState.isSpinning) return;
+                const present = classCache.profiles.filter(p => !absSet.has(String(p.id)));
+                const { inList: customIn, outList: customOut } = getCustoms();
+                let nextIn = null, nextOut = null;
+
+                if (mode === 'all') {
+                    rouletteState.manualExcluded.clear();
+                    nextIn = [...classCache.profiles, ...customIn, ...customOut];
+                    nextOut = [];
+                } else if (mode === 'present') {
+                    if (!isInit) rouletteState.manualExcluded.clear();
+                    const blocked = new Set([...absSet, ...getRecentIds(), ...rouletteState.manualExcluded]);
+                    nextIn = [...classCache.profiles.filter(p => !blocked.has(String(p.id))), ...customIn];
+                    nextOut = [...classCache.profiles.filter(p => blocked.has(String(p.id))), ...customOut];
+                } else if (mode === 'few_marks') {
+                    const stats = getJournalStats();
+                    if (!stats.size) return meshToast('Откройте таблицу журнала с оценками', 'info');
+                    nextIn = present.filter(p => (stats.get(String(p.id))?.marksCount ?? 0) < minMarks);
+                    if (!nextIn.length) return meshToast(`Нет учеников с оценками меньше ${minMarks}`, 'info');
+                    const inSet = new Set(nextIn.map(p => String(p.id)));
+                    nextOut = classCache.profiles.filter(p => !inSet.has(String(p.id)));
+                } else if (mode === 'lowest_5') {
+                    const stats = getJournalStats();
+                    if (!stats.size) return meshToast('Откройте таблицу журнала с оценками', 'info');
+                    nextIn = present
+                        .map(p => ({ p, s: stats.get(String(p.id)) }))
+                        .filter(x => x.s && !isNaN(x.s.avg))
+                        .sort((a, b) => a.s.avg - b.s.avg || a.s.marksCount - b.s.marksCount)
+                        .slice(0, 5)
+                        .map(x => x.p);
+                    if (!nextIn.length) return meshToast('Недостаточно данных об оценках', 'info');
+                    const inSet = new Set(nextIn.map(p => String(p.id)));
+                    nextOut = classCache.profiles.filter(p => !inSet.has(String(p.id)));
+                }
+
+                if (!nextIn) return;
+                rouletteState.participants = nextIn;
+                rouletteState.excluded = nextOut;
+                setActivePreset(mode);
+                winnerTxt.classList.remove('is-win');
+                winnerTxt.textContent = 'Крутите барабан!';
+                resetWheel();
+                upAll();
+            };
+
+            presetBtns.forEach(b => b.onclick = () => applyPreset(b.dataset.preset));
+
+            const addCustom = () => {
+                const v = customInput.value.trim();
+                if (!v || rouletteState.isSpinning) return;
+                rouletteState.participants.push({ id: 'c_' + Date.now(), name: v, shortName: v });
+                customInput.value = '';
+                setActivePreset(null);
+                pending = false;
+                upAll();
+            };
+            ov.querySelector('#mesh-r-add').onclick = addCustom;
+            customInput.onkeydown = e => { if (e.key === 'Enter') addCustom(); };
+            spinBtn.onclick = () => startSpin();
+
+            // Клик и бросок мышкой по самому колесу
+            const getPointerAngle = (e) => {
+                const rect = canvas.getBoundingClientRect();
+                return Math.atan2(e.clientY - (rect.top + rect.height / 2), e.clientX - (rect.left + rect.width / 2));
+            };
+            canvas.addEventListener('pointerdown', (e) => {
+                if (activePointerId !== null || (e.pointerType === 'mouse' && e.button !== 0) || rouletteState.isSpinning || !rouletteState.participants.length) return;
+                ensureAudio();
+                if (pending) {
+                    drawWheel(rouletteState.participants);
+                    pending = false;
+                    lastPinIdx = getPinIdx();
+                }
+                activePointerId = e.pointerId;
+                dragging = true;
+                dragMoved = 0;
+                dragSamples = [];
+                lastDragAngle = getPointerAngle(e);
+                canvas.classList.add('is-dragging');
+                try { canvas.setPointerCapture(e.pointerId); } catch {}
+            });
+            canvas.addEventListener('pointermove', (e) => {
+                if (!dragging || e.pointerId !== activePointerId) return;
+                const cur = getPointerAngle(e);
+                const da = Math.atan2(Math.sin(cur - lastDragAngle), Math.cos(cur - lastDragAngle));
+                lastDragAngle = cur;
+                angle += da;
+                dragMoved += Math.abs(da);
+                const now = performance.now();
+                dragSamples.push({ t: now, da });
+                while (dragSamples.length && now - dragSamples[0].t > 100) dragSamples.shift();
+                checkSectorTick(da * 45);
+                ensureLoop();
+            });
+            const endDrag = (e) => {
+                if (!dragging || e.pointerId !== activePointerId) return;
+                activePointerId = null;
+                dragging = false;
+                canvas.classList.remove('is-dragging');
+                if (dragMoved < 0.08) return startSpin();
+                let sumDa = 0, span = 0;
+                if (dragSamples.length >= 2) {
+                    sumDa = dragSamples.reduce((acc, s) => acc + s.da, 0);
+                    span = (dragSamples[dragSamples.length - 1].t - dragSamples[0].t) / 1000;
+                }
+                const releaseVel = span > 0.005 ? Math.max(-36, Math.min(36, sumDa / span)) : 0;
+                if (Math.abs(releaseVel) >= 1.8) {
+                    startSpin(Math.sign(releaseVel) * Math.max(Math.abs(releaseVel) * 1.15, 7));
+                }
+            };
+            canvas.addEventListener('pointerup', endDrag);
+            canvas.addEventListener('pointercancel', endDrag);
 
             await fetchTodayAttendances(classCache.groupId);
             if (!document.body.contains(ov)) return;
 
-            const absIds = classCache.absentIds || [];
-            const part = [], excl = [];
-
-            classCache.profiles.forEach(p => {
-                const strId = String(p.id);
-                if (previouslyExcludedIds.has(strId) || absIds.includes(strId)) {
-                    excl.push(p);
-                } else {
-                    part.push(p);
-                }
-            });
-
-            rouletteState.participants = [...part, ...customIn];
-            rouletteState.excluded = [...excl, ...customOut];
-
-            winnerTxt.innerText = 'Крутите барабан!';
-            spinBtn.style.cursor = 'pointer';
-            spinBtn.style.opacity = '1';
-            spinBtn.disabled = false;
-
-            upAll();
+            absSet = new Set((classCache.absentIds || []).map(String));
+            applyPreset('present', true);
         }
     }
 
@@ -1349,7 +1797,7 @@ window.initJournalTools = function () {
             const dt = String(e?.dateTime || '').trim(), detail = String(e?.detail || '').trim();
             const who = e?.isMe ? (dt ? `изменено вами ${dt}` : 'изменено вами')
                 : (e?.hasAccess && e?.actorName) ? (dt ? `изменено: ${e.actorName} ${dt}` : `изменено: ${e.actorName}`)
-                : 'изменено извне, возможно завучем';
+                : 'изменено другим пользователем';
             const line = detail ? `${detail} — ${who}` : who;
             if (!seen.has(line)) { seen.add(line); lines.push(line); }
         }
@@ -1712,7 +2160,7 @@ window.initJournalTools = function () {
     }
 
     function changedDataHighlight(container, groupId) {
-        if (!container || !groupId) return;
+        if (!advancedToolsOn || !container || !groupId) return;
         const syncUi = () => {
             const tog = document.getElementById('msh-chg-tog'), body = document.getElementById('msh-chg-body');
             if (tog) { tog.style.background = changesCfg.isActive ? '#4caf50' : '#ccc'; if (tog.firstElementChild) tog.firstElementChild.style.left = changesCfg.isActive ? '18px' : '2px'; }
@@ -2260,7 +2708,208 @@ window.initJournalTools = function () {
         }
     }
 
-    // --- 7. OBSERVER МАРШРУТИЗАТОР ---
+    // --- 7. МАССОВОЕ ВЫСТАВЛЕНИЕ ОЦЕНКИ ("ВСЕМ") ---
+    const cfCache = new Map();
+    let bulkPopObs = null;
+    const toArr = (raw, key) => Array.isArray(raw) ? raw : (raw?.[key] || raw?.data || []);
+
+    const getMarkBtns = card => Array.from(card.querySelectorAll('button[data-test-id^="FastMarkCard-SimpleMark-"], button[data-test-component^="FastMarkCard-SimpleMark-"]')).filter(b => !b.disabled);
+    const getSelectedMark = card => {
+        const btns = getMarkBtns(card);
+        const freq = new Map();
+        btns.forEach(b => freq.set(b.className, (freq.get(b.className) || 0) + 1));
+        const sel = btns.find(b => b.getAttribute('aria-pressed') === 'true' || (btns.length > 1 && freq.get(b.className) === 1));
+        return sel ? (getTestId(sel).match(/SimpleMark-(.+)$/)?.[1] || sel.textContent.trim()) : '';
+    };
+    const getCfText = pop => {
+        const t = (pop.querySelector('[data-test-id="FastSelectControlForm-selectSingleChoiseOptionText"], [data-test-component="FastSelectControlForm-selectSingleChoiseOptionText"]')?.textContent || '').trim();
+        return t && !/выберите форму контроля/i.test(t) ? t : '';
+    };
+
+    async function resolveControlForm(h, groupId, popupCfId, cfText) {
+        const cKey = `${groupId}|${h.aid}`;
+        let list = cfCache.get(cKey);
+        if (!list) {
+            let schoolId = classCache.groupData?.school_id || classCache.profiles.find(p => p.raw?.school_id)?.raw?.school_id || schoolCatalogCache.schoolId;
+            if (!schoolId) { await loadSchoolTeachersCatalog(h); schoolId = schoolCatalogCache.schoolId; }
+            let eduId = classCache.groupData?.education_level_id || classCache.profiles.find(p => p.raw?.education_level_id)?.raw?.education_level_id;
+            if (!eduId && classCache.classLevelId) {
+                const r = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/class_levels`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } });
+                if (r.ok) eduId = toArr(await r.json(), 'class_levels').find(l => Number(l.id) === Number(classCache.classLevelId))?.education_level_id;
+            }
+            const qs = new URLSearchParams({ academic_year_id: String(h.aid), with_grade_system: 'true', with_deleted: 'false', page: '1', per_page: '1000' });
+            if (schoolId) qs.set('school_id', String(schoolId));
+            if (classCache.groupData?.subject_id) qs.set('subject_id', String(classCache.groupData.subject_id));
+            if (eduId) qs.set('education_level_id', String(eduId));
+            const r = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/control_forms?${qs}`, { headers: { ...h, "x-mes-subsystem": "teacherweb" } });
+            if (!r.ok) throw new Error(`Ошибка загрузки форм контроля (${r.status})`);
+            list = toArr(await r.json(), 'control_forms');
+            cfCache.set(cKey, list);
+        }
+        const norm = cfText.toLowerCase();
+        const cf = (popupCfId > 0 && list.find(c => Number(c.id) === popupCfId && (c.name || '').trim().toLowerCase() === norm))
+            || list.find(c => (c.name || '').trim().toLowerCase() === norm)
+            || (popupCfId > 0 ? list.find(c => Number(c.id) === popupCfId) : null);
+        if (!cf?.id) throw new Error(`Форма контроля «${cfText}» не найдена`);
+        return { id: cf.id, grade_system_id: cf.grade_system_id || cf.grade_system?.id || 1 };
+    }
+
+    async function applyBulkMarks({ groupId, lessonId, popupCfId, cfText, markVal, comment, presentOnly, statusEl }) {
+        const [h] = await Promise.all([getHeaders(), ensureClassLoaded(groupId)]);
+        const api = `${getApiBase()}/api/ej/core/teacher/v1`;
+
+        const domIds = [], seen = new Set(), absentSet = new Set();
+        document.querySelectorAll(`div[data-test-id^="markCell-"][data-test-id*="_${lessonId}"], div[data-test-component^="markCell-"][data-test-component*="_${lessonId}"]`).forEach(c => {
+            const m = getTestId(c).match(/^markCell-(\d+)_(\d+)(?:_\d+)?$/);
+            if (!m || Number(m[2]) !== lessonId) return;
+            const stId = Number(m[1]);
+            if (!seen.has(stId)) { seen.add(stId); domIds.push(stId); }
+            if (presentOnly && /^н(\s|$)/i.test((c.textContent || '').trim())) absentSet.add(stId);
+        });
+        const allIds = domIds.length ? domIds : classCache.profiles.map(p => Number(p.id)).filter(Boolean);
+        if (!allIds.length) throw new Error('Не найден список учеников');
+
+        const lvl = classCache.classLevelId || classCache.profiles.find(p => p.classLevelId)?.classLevelId;
+        const dt = new Date(), y = dt.getMonth() >= 8 ? dt.getFullYear() : dt.getFullYear() - 1;
+        const [cf, mRes, aRes] = await Promise.all([
+            resolveControlForm(h, groupId, popupCfId, cfText),
+            fetch(`${api}/marks?group_ids=${groupId}&schedule_lesson_ids=${lessonId}&per_page=1000&page=1`, { headers: { ...h, "x-mes-subsystem": "journalw" } }),
+            presentOnly && lvl
+                ? fetch(`${api}/attendances?group_ids=${groupId}&class_level_id=${lvl}&academic_year_id=${h.aid}&start_at=01.09.${y}&stop_at=31.08.${y + 1}&page=1&per_page=1000`, { headers: { ...h, "x-mes-subsystem": "journalw" } })
+                : Promise.resolve(null)
+        ]);
+        if (!mRes.ok) throw new Error(`Ошибка загрузки оценок (${mRes.status})`);
+
+        const existingBySt = new Map();
+        toArr(await mRes.json(), 'marks').forEach(m => {
+            if (!m.deleted_at && !m.deleted_by && Number(m.schedule_lesson_id) === lessonId && Number(m.control_form_id) === Number(cf.id) && !existingBySt.has(Number(m.student_profile_id))) {
+                existingBySt.set(Number(m.student_profile_id), m);
+            }
+        });
+        if (aRes?.ok) {
+            toArr(await aRes.json(), 'attendances').forEach(a => {
+                if (Number(a.schedule_lesson_id) === lessonId) absentSet.add(Number(a.student_profile_id));
+            });
+        }
+
+        const targets = presentOnly ? allIds.filter(id => !absentSet.has(id)) : allIds;
+        let done = 0, skipped = 0, failed = 0;
+        const twHeaders = { ...h, "x-mes-subsystem": "teacherweb" };
+
+        for (let i = 0; i < targets.length; i += 4) {
+            const batch = targets.slice(i, i + 4);
+            await Promise.all(batch.map(async stId => {
+                const ex = existingBySt.get(stId);
+                if (ex && String(ex.name) === String(markVal) && (!comment || ex.comment === comment)) { skipped++; return; }
+                const base = ex ? { ...ex } : {};
+                delete base.created_at; delete base.updated_at;
+                try {
+                    const r = await fetch(ex?.id ? `${api}/marks/${ex.id}` : `${api}/marks`, {
+                        method: ex?.id ? 'PUT' : 'POST',
+                        headers: twHeaders,
+                        body: JSON.stringify({
+                            ...base, id: ex?.id, name: String(markVal), comment: comment || ex?.comment || '',
+                            control_form_id: cf.id, student_profile_id: stId, schedule_lesson_id: lessonId,
+                            mark_type_id: 1, is_point: false, point_date: null,
+                            grade_origins: [{ grade_origin: String(markVal), grade_system_id: cf.grade_system_id }]
+                        })
+                    });
+                    r.ok ? done++ : failed++;
+                } catch { failed++; }
+            }));
+            statusEl.textContent = `⏳ Выставление: ${Math.min(i + batch.length, targets.length)} из ${targets.length}...`;
+        }
+        return { done, skipped, failed };
+    }
+
+    function openBulkMarkModal(ctx) {
+        const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+        const { ov, close } = createModal('380px', `
+            <div class="mshhlpr-modal-header" style="padding:14px 18px;display:flex;justify-content:space-between;align-items:center;">
+                <span style="font-size:15px;font-weight:700;color:#fff;">Выставить оценку «${esc(ctx.markVal)}»</span>
+                <button class="mshhlpr-modal-close" style="background:none;border:none;color:#fff;font-size:20px;cursor:pointer;line-height:1;">&times;</button>
+            </div>
+            <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;background:#fff;">
+                <div style="font-size:13px;color:#334155;line-height:1.45;">
+                    <div>Форма контроля: <b>${esc(ctx.cfText)}</b></div>
+                    ${ctx.comment ? `<div style="margin-top:4px;color:#64748b;">Комментарий: «${esc(ctx.comment)}»</div>` : ''}
+                </div>
+                <div id="msh-bulk-status" style="font-size:12px;color:#475569;min-height:16px;">Кому выставить оценку за этот урок?</div>
+                <div style="display:flex;flex-direction:column;gap:8px;">
+                    <button type="button" id="msh-bulk-all" class="mshhlpr-btn mshhlpr-btn-primary" style="width:100%!important;">👥 Всем ученикам</button>
+                    <button type="button" id="msh-bulk-present" class="mshhlpr-btn mshhlpr-btn-info" style="width:100%!important;">✅ Присутствующим</button>
+                    <button type="button" id="msh-bulk-cancel" class="mshhlpr-confirm-btn mshhlpr-confirm-btn-cancel" style="width:100%;">Отмена</button>
+                </div>
+            </div>
+        `);
+        const statusEl = ov.querySelector('#msh-bulk-status');
+        const closeBtn = ov.querySelector('.mshhlpr-modal-close');
+        const [allBtn, presBtn, cancelBtn] = ['#msh-bulk-all', '#msh-bulk-present', '#msh-bulk-cancel'].map(s => ov.querySelector(s));
+        let busy = false;
+        ov.addEventListener('click', e => { if (busy && e.target === ov) e.stopImmediatePropagation(); }, true);
+        cancelBtn.onclick = () => { if (!busy) close(); };
+
+        const run = async (presentOnly) => {
+            busy = true;
+            allBtn.disabled = presBtn.disabled = cancelBtn.disabled = closeBtn.disabled = true;
+            statusEl.style.color = '#475569';
+            statusEl.textContent = '⏳ Подготовка данных...';
+            try {
+                const { done, skipped, failed } = await applyBulkMarks({ ...ctx, presentOnly, statusEl });
+                statusEl.textContent = [`✅ Выставлено: ${done}`, skipped && `пропущено: ${skipped}`, failed && `ошибок: ${failed}`].filter(Boolean).join(', ');
+                if (done > 0) setTimeout(() => location.reload(), 700);
+                else { busy = false; cancelBtn.disabled = closeBtn.disabled = false; }
+            } catch (e) {
+                busy = false;
+                statusEl.style.color = '#dc2626';
+                statusEl.textContent = `❌ ${e?.message || e}`;
+                allBtn.disabled = presBtn.disabled = cancelBtn.disabled = closeBtn.disabled = false;
+            }
+        };
+        allBtn.onclick = () => run(false);
+        presBtn.onclick = () => run(true);
+    }
+
+    function ensureBulkMarkButton() {
+        const pop = document.querySelector('[data-test-id^="markCellAlteration-"][data-test-id$="-FastPopup"], [data-test-component^="markCellAlteration-"][data-test-component$="-FastPopup"]');
+        if (!pop) { bulkPopObs?.disconnect(); bulkPopObs = null; return; }
+        if (pop.dataset.mshBulkBound) return;
+
+        const labelSpan = Array.from(pop.querySelectorAll('span')).find(s => /^Отметка\s*№\s*1$/i.test(s.textContent.trim()));
+        let card = labelSpan?.parentElement;
+        while (card && card !== pop && !getMarkBtns(card).length) card = card.parentElement;
+        if (!labelSpan || !card) return;
+
+        pop.dataset.mshBulkBound = '1';
+        const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'msh-bulk-mark-btn', textContent: 'Всем', disabled: true });
+        labelSpan.after(btn);
+
+        const updateBtn = () => {
+            const next = !(getCfText(pop) && getSelectedMark(card));
+            if (btn.disabled !== next) btn.disabled = next;
+        };
+        updateBtn();
+
+        bulkPopObs?.disconnect();
+        let rafId = 0;
+        bulkPopObs = new MutationObserver(muts => {
+            if (!document.body.contains(pop)) { bulkPopObs.disconnect(); bulkPopObs = null; return; }
+            if (muts.every(m => m.target === btn) || rafId) return;
+            rafId = requestAnimationFrame(() => { rafId = 0; if (document.body.contains(pop)) updateBtn(); });
+        });
+        bulkPopObs.observe(pop, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'aria-pressed'] });
+
+        btn.onclick = e => {
+            e.preventDefault(); e.stopPropagation();
+            const m = getTestId(pop).match(/^markCellAlteration-(\d+)_(\d+)_(\d+)-FastPopup$/);
+            const cfText = getCfText(pop), markVal = getSelectedMark(card), groupId = getGroupId();
+            if (!groupId || !m?.[2] || !cfText || !markVal) return;
+            const comment = (card.querySelector('textarea[name="comment"]')?.value || '').trim();
+            openBulkMarkModal({ groupId, lessonId: Number(m[2]), popupCfId: Number(m[3]), cfText, markVal, comment });
+        };
+    }
+
+    // --- 8. OBSERVER МАРШРУТИЗАТОР ---
     async function syncJournalUi(gId) {
         ensureClassLoaded(gId);
         const ui = modalWindows();
@@ -2273,12 +2922,15 @@ window.initJournalTools = function () {
                 clearChangedCellsHighlight();
             } else {
                 await marksValidator(ui.body, gId); // Строго перед расписанием
-                changedDataHighlight(ui.body, gId);
+                if (advancedToolsOn) changedDataHighlight(ui.body, gId);
             }
             classScheduleWidget(ui.body, gId);
             lastGroupId = gId;
         }
-        if (!isEcJournal()) highlights();
+        if (!isEcJournal()) {
+            highlights();
+            ensureBulkMarkButton();
+        }
     }
 
     let isScheduled = false;
@@ -2297,6 +2949,24 @@ window.initJournalTools = function () {
             isScheduled = false;
         });
     });
+
+    const setAdvancedTools = on => {
+        const next = on === true;
+        if (next === advancedToolsOn) return;
+        advancedToolsOn = next;
+        const gId = getGroupId();
+        if (advancedToolsOn) {
+            if (gId && !isEcJournal()) { changedDataHighlight(document.getElementById('mshhlpr-sidebar-body'), gId); scheduleSidebarGeometry(); }
+        } else {
+            changesCfg.isActive = false;
+            changesState.abortCtrl?.abort();
+            changesState.loading = changesState.logsLoading = false;
+            document.getElementById('mesh-changes-ui')?.remove();
+            clearChangedCellsHighlight();
+        }
+    };
+    chrome.storage.local.get('advancedToolsEnabled', r => setAdvancedTools(r.advancedToolsEnabled));
+    chrome.storage.onChanged.addListener((c, a) => { if (a === 'local' && c.advancedToolsEnabled) setAdvancedTools(c.advancedToolsEnabled.newValue); });
 
     const initGid = getGroupId();
     if (initGid) syncJournalUi(initGid);

@@ -245,14 +245,14 @@
 
         const clampInt = (v, min, max, fb) => (Number.isFinite(v) && v >= min && v <= max) ? v : fb;
 
-        function buildFrame({ className, dateStr, timeStr, variantNum, pageNum, student }) {
+        function buildFrame({ className, dateStr, timeStr, variantNum, pageNum, flags = 0, student }) {
             const now = new Date();
             const d = String(dateStr || '').split('.').map(s => parseInt(s, 10));
             const t = String(timeStr || '').split(/[.:]/).map(s => parseInt(s, 10));
             const bits = [];
             pushBits(bits, 1, 4);
             pushBits(bits, Math.max(0, Math.min(3, pageNum || 0)), 2);
-            pushBits(bits, 0, 2);
+            pushBits(bits, (flags || 0) & 3, 2);
             pushBits(bits, clampInt(d[0], 1, 31, now.getDate()), 5);
             pushBits(bits, clampInt(d[1], 1, 12, now.getMonth() + 1), 4);
             pushBits(bits, Math.max(0, Math.min(127, clampInt(d[2], 2025, 2152, now.getFullYear()) - 2025)), 7);
@@ -287,11 +287,11 @@
             if (version === 1) {
                 const { readBits, readString } = makeBitReader(bytesToBits(body));
                 readBits(4);
-                const pageNum = readBits(2); readBits(2);
+                const pageNum = readBits(2), flags = readBits(2);
                 const dd = readBits(5), mm = readBits(4), yyyy = 2025 + readBits(7);
                 const hh = readBits(5), min = readBits(6), variantNum = readBits(8);
                 if (variantNum === null) return null;
-                return { kind: 'main', version: 1, pageNum, dateStr: `${pad2(dd)}.${pad2(mm)}.${yyyy}`, timeStr: `${pad2(hh)}.${pad2(min)}`, variantNum, className: readString(), student: readString() };
+                return { kind: 'main', version: 1, pageNum, flags, dateStr: `${pad2(dd)}.${pad2(mm)}.${yyyy}`, timeStr: `${pad2(hh)}.${pad2(min)}`, variantNum, className: readString(), student: readString() };
             }
             if (version === 2 && body.length >= 3) {
                 const vNum = body[1], count = body[2];
@@ -368,11 +368,43 @@
             renderAnswersSvg: (d, w) => renderSvgFromFrame(buildAnswersFrame(d), w, { minModuleMm: 0.36, minCopies: 2 }),
             renderImg: (d, w) => renderImgFromFrame(buildFrame(d), w, { minModuleMm: 0.46, minCopies: 2 }),
             renderAnswersImg: (d, w) => renderImgFromFrame(buildAnswersFrame(d), w, { minModuleMm: 0.36, minCopies: 2 }),
+            buildFrame, buildAnswersFrame, calcCols,
             decodeFrameBytes, crc16, ALPHABET
         };
     })();
     window.VPRBarcode = VPRBarcode;
     window.VPRUtils = { esc, pad2 };
+
+    const rulesLoadCache = new Map();
+    window.VPRScanRulesLoader = {
+        async loadForSubject(subject) {
+            if (!subject) return null;
+            if (window.VPRScanRules?.[subject]) return window.VPRScanRules[subject];
+            if (rulesLoadCache.has(subject)) return rulesLoadCache.get(subject);
+            const p = (async () => {
+                const rel = `${BASE_SUBJECTS_PATH}/${subject}/scanRules.js`;
+                const url = chrome?.runtime?.getURL ? chrome.runtime.getURL(rel) : rel;
+                try {
+                    const resp = await fetch(url);
+                    if (!resp.ok) return null;
+                } catch { return null; }
+                await new Promise((res, rej) => {
+                    const s = document.createElement('script');
+                    s.src = url;
+                    s.onload = res;
+                    s.onerror = () => rej(new Error(`Ошибка загрузки ${rel}`));
+                    document.head.appendChild(s);
+                });
+                return window.VPRScanRules?.[subject] || null;
+            })().catch(() => null);
+            rulesLoadCache.set(subject, p);
+            return p;
+        },
+        async getClassRules(subject, gradeFolder) {
+            const subjRules = await this.loadForSubject(subject);
+            return subjRules?.classes?.[gradeFolder] || null;
+        }
+    };
 
     // =========================================================================
     // РЕЖИМ 3: ВКЛАДКА РЕДАКТОРА ЛИСТОВ А4 И ПЕЧАТИ (vpr.html?mode=editor)
@@ -381,7 +413,9 @@
         document.body.classList.add('mode-editor');
 
         let DATA = null;
+        let rebuildSeq = 0;
         const CIRCLED = ["①","②","③","④","⑤","⑥","⑦","⑧","⑨","⑩","⑪","⑫","⑬","⑭","⑮","⑯","⑰","⑱","⑲","⑳","㉑","㉒","㉓","㉔","㉕","㉖","㉗","㉘","㉙","㉚"];
+        const isBlankMode = () => Boolean(DATA?.useOgeBlank);
 
         const applyZoom = () => {
             const val = $('zoomSelect').value;
@@ -401,9 +435,15 @@
         };
 
         const renderTaskHtml = (t, idx, vIdx) => {
+            const blankMode = isBlankMode();
             const lines = String(t.task || '').split('\n').map(s => s.trim()).filter(Boolean);
             const [title = '', ...body] = lines;
-            const tbl = buildTableHtml(t);
+            const rawTbl = buildTableHtml(t);
+            const isAnsTbl = Array.isArray(t.answer_table) || ((t.table || t.code_table)?.rows || []).some(r => r.some(c => !String(c ?? '').replace(/&nbsp;/g, '').trim()));
+            const tbl = (blankMode && isAnsTbl) ? '' : rawTbl;
+            const ansLineHtml = blankMode ? '' : `<div class="answer-line">Ответ: ___________</div>`;
+            const inlineAnsHtml = blankMode ? '' : `<span class="inline-answer">Ответ: ___________</span>`;
+            const blockAnsHtml = blankMode ? '' : `<div class="inline-answer">Ответ: ___________</div>`;
             let h = `<div class="task-block"><div class="task-title"><span class="task-circle" contenteditable="false" data-v="${vIdx}" data-t="${idx}" title="Нажмите, чтобы перегенерировать это задание"><span class="tc-num">${CIRCLED[idx] || `${idx + 1}.`}</span><span class="tc-icon">🔄</span></span><span>${title}</span></div><div class="task-body">`;
             if (tbl) {
                 if (!body.length) h += `<div class="task-line-with-table">${tbl}</div>`;
@@ -411,23 +451,22 @@
                     body.slice(0, -1).forEach(l => { h += `<div class="task-line">${l}</div>`; });
                     h += `<div class="task-line-with-table"><span class="task-line-text">${body[body.length - 1]}</span>${tbl}</div>`;
                 }
-                const isAnsTbl = Array.isArray(t.answer_table) || ((t.table || t.code_table)?.rows || []).some(r => r.some(c => !String(c ?? '').replace(/&nbsp;/g, '').trim()));
-                if (!isAnsTbl) h += `<div class="answer-line">Ответ: ___________</div>`;
+                if (!isAnsTbl) h += ansLineHtml;
             } else if (Array.isArray(t.variants) && t.variants.length) {
                 body.forEach(l => { h += `<div class="task-line">${l}</div>`; });
                 const isInline = t.variant_style === 'inline' || (t.variant_style !== 'block' && t.variants.every(v => String(v).length < 25 && !String(v).includes('\\')));
                 if (isInline) {
-                    h += `<div class="variants-inline-flow">${t.variants.map((v, i) => `<span class="variant-chip"><strong>${i + 1})</strong> ${v}</span>`).join('')}<span class="inline-answer">Ответ: ___________</span></div>`;
+                    h += `<div class="variants-inline-flow">${t.variants.map((v, i) => `<span class="variant-chip"><strong>${i + 1})</strong> ${v}</span>`).join('')}${inlineAnsHtml}</div>`;
                 } else {
                     t.variants.forEach((v, i) => {
-                        h += i === t.variants.length - 1
-                            ? `<div class="task-line last-variant-row"><div><strong>${i + 1})</strong> ${v}</div><div class="inline-answer">Ответ: ___________</div></div>`
+                        h += (i === t.variants.length - 1 && !blankMode)
+                            ? `<div class="task-line last-variant-row"><div><strong>${i + 1})</strong> ${v}</div>${blockAnsHtml}</div>`
                             : `<div class="task-line"><strong>${i + 1})</strong> ${v}</div>`;
                     });
                 }
             } else {
                 body.forEach(l => { h += `<div class="task-line">${l}</div>`; });
-                h += `<div class="answer-line">Ответ: ___________</div>`;
+                h += ansLineHtml;
             }
             return h + `</div></div>`;
         };
@@ -456,15 +495,16 @@
             return c.querySelector('.page');
         };
 
-        const headerHtml = (num, student, cls, short = false, includeBarcode = false) => {
+        const headerHtml = (num, student, cls, short = false, includeBarcode = false, hideAnswersBar = false) => {
             if (!includeBarcode) {
                 return short
                     ? `<div class="variant-header-box no-barcode" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div></div></div>`
                     : `<div class="variant-header-box no-barcode" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div><div class="variant-right"><span class="variant-student">${student}</span><span class="variant-class">Класс: ${cls}</span></div></div></div>`;
             }
+            const ansBar = hideAnswersBar ? '' : `<div class="variant-barcode-wrap variant-barcode-answers"><svg class="variant-barcode-svg" viewBox="0 0 10 8" preserveAspectRatio="none"></svg></div>`;
             return short
                 ? `<div class="variant-header-box" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div></div><div class="variant-barcode-wrap variant-barcode-main"></div></div>`
-                : `<div class="variant-header-box" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div><div class="variant-right"><span class="variant-student">${student}</span><span class="variant-class">Класс: ${cls}</span></div></div><div class="variant-barcode-wrap variant-barcode-main"></div><div class="variant-barcode-wrap variant-barcode-answers"><svg class="variant-barcode-svg" viewBox="0 0 10 8" preserveAspectRatio="none"></svg></div></div>`;
+                : `<div class="variant-header-box" contenteditable="false"><div class="variant-header"><div class="variant-left">Вариант ${num}</div><div class="variant-right"><span class="variant-student">${student}</span><span class="variant-class">Класс: ${cls}</span></div></div><div class="variant-barcode-wrap variant-barcode-main"></div>${ansBar}</div>`;
         };
 
         const renderHeaderBarcode = (col, v, vIdx, pageNum, colW) => {
@@ -476,6 +516,7 @@
                 timeStr: DATA.timeStr || '',
                 variantNum: vIdx + 1,
                 pageNum,
+                flags: isBlankMode() ? 1 : 0,
                 student: v.student || ''
             }, colW || col.clientWidth);
         };
@@ -549,8 +590,9 @@
             }
         };
 
-        const rebuildPages = () => {
+        const rebuildPages = async () => {
             if (!DATA) return;
+            const mySeq = ++rebuildSeq;
             const prevScrollX = window.scrollX, prevScrollY = window.scrollY;
             const rootStyle = document.documentElement.style;
             rootStyle.setProperty('--font-family', $('fontFamilySelect').value);
@@ -558,6 +600,11 @@
             rootStyle.setProperty('--page-padding', $('marginsSelect').value);
 
             const vp = $('viewportArea');
+            const blankMode = isBlankMode();
+            const blankRules = blankMode
+                ? await window.VPRScanRulesLoader.getClassRules(DATA.subject || 'Информатика', DATA.gradeFolder || '9 класс')
+                : null;
+            if (mySeq !== rebuildSeq) return;
 
             const stage = document.createElement('div');
             stage.style.cssText = 'position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;--zoom-scale:1;';
@@ -565,7 +612,7 @@
             const frag = document.createDocumentFragment();
 
             const isTwoCol = $('twoColumnsCheckbox').checked, isDuplex = $('duplexCheckbox').checked;
-            const includeBarcode = Boolean($('editorBarcodeToggle')?.checked);
+            const includeBarcode = blankMode ? true : Boolean($('editorBarcodeToggle')?.checked);
             const step = isTwoCol ? 2 : 1, modeCls = isTwoCol ? 'two-columns-mode' : 'one-column-mode';
             let sheetNum = 1, cachedColW = 0, cachedPageH = 0;
 
@@ -583,7 +630,7 @@
                     if (!cachedColW) cachedColW = col.clientWidth;
                     const v = pair[s], vIdx = i + s;
                     if (!v) { overflows.push([]); continue; }
-                    col.innerHTML = headerHtml(vIdx + 1, v.student, DATA.className, false, includeBarcode);
+                    col.innerHTML = headerHtml(vIdx + 1, v.student, DATA.className, false, includeBarcode, blankMode);
                     fitVariantHeader(col.querySelector('.variant-header'));
                     if (includeBarcode) renderHeaderBarcode(col, v, vIdx, isDuplex ? 1 : 0, cachedColW);
                     if (isDuplex) overflows.push(fillColumn(col, v.tasks, vIdx));
@@ -602,7 +649,7 @@
                         backCols[s] = col;
                         if (pair[s]) {
                             const vIdx = i + s;
-                            col.innerHTML = headerHtml(vIdx + 1, null, null, true, includeBarcode);
+                            col.innerHTML = headerHtml(vIdx + 1, null, null, true, includeBarcode, blankMode);
                             if (includeBarcode) renderHeaderBarcode(col, pair[s], vIdx, 2, cachedColW);
                             col.insertAdjacentHTML('beforeend', overflows[s].map(x => renderTaskHtml(x.task, x.idx, vIdx)).join(''));
                         }
@@ -610,7 +657,7 @@
                 }
 
                 if (!cachedPageH) cachedPageH = front.clientHeight || 793.7;
-                if (includeBarcode) {
+                if (includeBarcode && !blankMode) {
                     for (let s = 0; s < step; s++) {
                         if (pair[s]) renderAnswersBarcode(frontCols[s], backCols[s] || null, pair[s], i + s, cachedPageH, cachedColW);
                     }
@@ -618,6 +665,11 @@
 
                 frag.appendChild(front.closest('.sheet-container'));
                 if (back) frag.appendChild(back.closest('.sheet-container'));
+            }
+
+            if (blankMode && blankRules) {
+                sheetNum = await blankRules.appendBlankSheetsToFragment(frag, DATA, { isDuplex, startSheetNum: sheetNum });
+                if (mySeq !== rebuildSeq) { stage.remove(); return; }
             }
 
             // Генерация листов с ключами и ответами
@@ -684,9 +736,10 @@
                 const code = await getTaskCodeByKey(curTask._key);
                 const nextTask = JSON.parse(await runPythonCode(code, '--generate'));
                 nextTask._key = curTask._key;
+                nextTask.taskId = curTask.taskId;
                 DATA.variants[vIdx].tasks[tIdx] = nextTask;
                 localStorage.setItem('msh_vpr_editor_data', JSON.stringify(DATA));
-                rebuildPages();
+                await rebuildPages();
             } catch (err) {
                 meshToast('Ошибка перегенерации: ' + err.message, 'error');
                 circle.classList.remove('is-loading');
@@ -699,7 +752,13 @@
         if (raw) {
             DATA = JSON.parse(raw);
             document.title = `${DATA.className}_Варианты ВПР`;
-            if ($('editorBarcodeToggle')) $('editorBarcodeToggle').checked = Boolean(DATA.includeBarcode);
+            if ($('editorBarcodeToggle')) {
+                $('editorBarcodeToggle').checked = Boolean(DATA.includeBarcode || DATA.useOgeBlank);
+                if (DATA.useOgeBlank) {
+                    $('editorBarcodeToggle').disabled = true;
+                    $('editorBarcodeToggle').title = 'Обязательно для связи с бланками ОГЭ';
+                }
+            }
             rebuildPages();
         }
         return;
@@ -744,9 +803,49 @@
         }
     }
 
+    let activeClassBlankRules = null;
+
+    function validateOgeBlankSelection() {
+        if (!activeClassBlankRules) return { ok: false, reason: 'Для выбранного класса нет правил бланков ОГЭ.' };
+        const maxTasks = activeClassBlankRules.maxTasks || 12;
+        let total = 0, hasMulti = false;
+        document.querySelectorAll('.vpr-task-item').forEach(row => {
+            if (!row.querySelector('.task-cb')?.checked) return;
+            const qty = Math.max(1, Math.min(50, parseInt(row.querySelector('.vpr-qty-input')?.value, 10) || 1));
+            if (qty > 1) hasMulti = true;
+            total += qty;
+        });
+        if (hasMulti) return { ok: false, reason: 'Для печати с бланками нельзя выбирать задания по несколько штук!' };
+        if (total < 1) return { ok: false, reason: 'Выберите хотя бы одно задание для бланка!' };
+        if (total > maxTasks) return { ok: false, reason: `На бланке ОГЭ помещается максимум ${maxTasks} заданий!` };
+        return { ok: true };
+    }
+
+    function syncOgeFieldsVisibility() {
+        const box = $('ogeBlankFieldsBox');
+        if (box) box.style.display = (activeClassBlankRules && $('ogeBlankToggle')?.checked) ? 'grid' : 'none';
+    }
+
+    function enforceOgeBlankGuard() {
+        const tg = $('ogeBlankToggle');
+        if (!tg?.checked) return syncOgeFieldsVisibility();
+        const v = validateOgeBlankSelection();
+        if (!v.ok) {
+            tg.checked = false;
+            meshToast(`Режим бланков отключён: ${v.reason}`, 'warning');
+        }
+        syncOgeFieldsVisibility();
+    }
+
     async function onClassChange(skipClassNameSync = false) {
         const subject = $('subjectSelector').value, folder = $('classSelector').value;
         if (!subject || !folder || !subjectsRootEntry) return;
+
+        activeClassBlankRules = await window.VPRScanRulesLoader.getClassRules(subject, folder);
+        const ogeRow = $('ogeBlankToggleRow'), ogeTg = $('ogeBlankToggle');
+        if (ogeRow) ogeRow.style.display = activeClassBlankRules ? '' : 'none';
+        if (!activeClassBlankRules && ogeTg) ogeTg.checked = false;
+        syncOgeFieldsVisibility();
 
         const numMatch = folder.match(/^(\d+)/), clsInput = $('className');
         if (!skipClassNameSync && !$('myClassesSelect')?.value && numMatch && /^\d+(-|$)/.test(clsInput.value)) {
@@ -1073,15 +1172,30 @@
                     const idx = cursors.get(key) || 0;
                     cursors.set(key, idx + 1);
                     const generated = pools.get(key)?.[idx];
+                    const taskId = metaCache.get(key)?.id || null;
                     if (generated && generated.task) {
                         generated._key = key;
+                        generated.taskId = taskId;
                         return generated;
                     }
-                    return { task: 'Ошибка генерации задания', answer: '—', _key: key };
+                    return { task: 'Ошибка генерации задания', answer: '—', _key: key, taskId };
                 })
             }));
-            const includeBarcode = Boolean($('barcodeToggle')?.checked);
-            localStorage.setItem('msh_vpr_editor_data', JSON.stringify({ className, dateStr, timeStr, includeBarcode, variants }));
+            const useOgeBlank = Boolean(activeClassBlankRules && $('ogeBlankToggle')?.checked);
+            if (useOgeBlank) {
+                const chk = validateOgeBlankSelection();
+                if (!chk.ok) return meshToast(chk.reason, 'warning');
+            }
+            const includeBarcode = useOgeBlank ? true : Boolean($('barcodeToggle')?.checked);
+            const subject = $('subjectSelector')?.value || '';
+            const gradeFolder = $('classSelector')?.value || '';
+            const ogeMeta = useOgeBlank ? {
+                regionCode: String($('ogeRegionCode')?.value ?? '50').replace(/\D/g, '').slice(0, 2),
+                orgCode: String($('ogeOrgCode')?.value ?? '154').replace(/\D/g, '').slice(0, 6),
+                ppeCode: String($('ogePpeCode')?.value ?? '154').replace(/\D/g, '').slice(0, 4),
+                roomNum: String($('ogeRoomNum')?.value ?? '325').replace(/\D/g, '').slice(0, 4)
+            } : null;
+            localStorage.setItem('msh_vpr_editor_data', JSON.stringify({ className, dateStr, timeStr, includeBarcode, useOgeBlank, subject, gradeFolder, ogeMeta, variants }));
             window.open(chrome.runtime.getURL('scripts/VPRGenerator/vpr.html?mode=editor'), '_blank');
         } catch (err) {
             meshToast('Ошибка генерации: ' + err.message, 'error');
@@ -1107,15 +1221,22 @@
         } catch { meshToast('Используйте Ctrl+V', 'info'); }
     });
     $('clearBtn').addEventListener('click', () => { $('studentsList').value = ''; updateCount(); });
-    $('selectAllBtn').addEventListener('click', () => document.querySelectorAll('.task-cb').forEach(c => { c.checked = true; }));
-    $('deselectAllBtn').addEventListener('click', () => document.querySelectorAll('.task-cb').forEach(c => { c.checked = false; }));
+    $('selectAllBtn').addEventListener('click', () => { document.querySelectorAll('.task-cb').forEach(c => { c.checked = true; }); enforceOgeBlankGuard(); });
+    $('deselectAllBtn').addEventListener('click', () => { document.querySelectorAll('.task-cb').forEach(c => { c.checked = false; }); enforceOgeBlankGuard(); });
     $('tasksContainer').addEventListener('click', (e) => {
         if (e.target.closest('.vpr-qty-box')) e.preventDefault();
         const btn = e.target.closest('.vpr-qty-btn');
         if (btn) {
             const inp = btn.parentElement.querySelector('.vpr-qty-input');
             inp.value = Math.max(1, Math.min(50, (parseInt(inp.value, 10) || 1) + Number(btn.dataset.dir)));
+            enforceOgeBlankGuard();
         }
+    });
+    $('tasksContainer').addEventListener('change', (e) => {
+        if (e.target.matches('.task-cb, .vpr-qty-input')) enforceOgeBlankGuard();
+    });
+    $('tasksContainer').addEventListener('input', (e) => {
+        if (e.target.matches('.vpr-qty-input')) enforceOgeBlankGuard();
     });
     $('bulkQtySelect')?.addEventListener('change', (e) => {
         const val = parseInt(e.target.value, 10);
@@ -1123,8 +1244,45 @@
             document.querySelectorAll('.vpr-task-item').forEach(row => {
                 if (row.querySelector('.task-cb')?.checked) row.querySelector('.vpr-qty-input').value = val;
             });
+            enforceOgeBlankGuard();
         }
         e.target.value = '';
+    });
+    const OGE_FIELDS_KEY = 'msh_vpr_oge_fields';
+    const OGE_FIELD_DEFS = [
+        ['ogeRegionCode', 'regionCode', '50', 2],
+        ['ogeOrgCode', 'orgCode', '154', 6],
+        ['ogePpeCode', 'ppeCode', '154', 4],
+        ['ogeRoomNum', 'roomNum', '325', 4]
+    ];
+    try {
+        const savedOge = JSON.parse(localStorage.getItem(OGE_FIELDS_KEY) || '{}');
+        OGE_FIELD_DEFS.forEach(([id, key, fb, max]) => {
+            const el = $(id);
+            if (!el) return;
+            if (typeof savedOge[key] === 'string') el.value = savedOge[key].replace(/\D/g, '').slice(0, max);
+            else el.value = fb;
+        });
+    } catch {}
+    OGE_FIELD_DEFS.forEach(([id, , , max]) => {
+        $(id)?.addEventListener('input', (e) => {
+            e.target.value = e.target.value.replace(/\D/g, '').slice(0, max);
+            const out = {};
+            OGE_FIELD_DEFS.forEach(([fid, key]) => { out[key] = $(fid)?.value ?? ''; });
+            localStorage.setItem(OGE_FIELDS_KEY, JSON.stringify(out));
+        });
+    });
+
+    $('ogeBlankToggle')?.addEventListener('change', (e) => {
+        if (!e.target.checked) return syncOgeFieldsVisibility();
+        const v = validateOgeBlankSelection();
+        if (!v.ok) {
+            e.target.checked = false;
+            syncOgeFieldsVisibility();
+            return meshToast(v.reason, 'error');
+        }
+        if ($('barcodeToggle')) $('barcodeToggle').checked = true;
+        syncOgeFieldsVisibility();
     });
     $('genBtn').addEventListener('click', generate);
 

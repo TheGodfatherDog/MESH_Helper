@@ -71,6 +71,10 @@
         .vpr-btn-main:disabled { opacity: 0.6; cursor: not-allowed; }
         .vpr-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; margin-bottom: 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; font-weight: 600; color: #1e293b; cursor: pointer; user-select: none; }
         .vpr-toggle-row:hover { border-color: #94a3b8; }
+        .vpr-oge-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; padding: 10px 12px; margin-bottom: 10px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; }
+        .vpr-oge-field { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; font-weight: 600; color: #166534; }
+        .vpr-oge-field input { padding: 5px 8px; border: 1px solid #86efac; border-radius: 6px; font-size: 13px; font-weight: 700; color: #0f172a; background: #fff; outline: none; }
+        .vpr-oge-field input:focus { border-color: #15803d; box-shadow: 0 0 0 2px rgba(21,128,61,0.15); }
         .vpr-switch { position: relative; display: inline-block; width: 38px; height: 22px; flex-shrink: 0; }
         .vpr-switch input { position: absolute; opacity: 0; width: 0; height: 0; margin: 0; }
         .vpr-switch-slider { position: absolute; inset: 0; background: #cbd5e1; border-radius: 999px; transition: background-color .2s; cursor: pointer; }
@@ -188,10 +192,14 @@
         .keys-table th, .keys-table td { border: 1px solid #000; padding: 4px 5px; text-align: center; }
         .keys-table th { background: #f2f2f2; }
         .keys-table td:nth-child(2) { text-align: left; }
+        .oge-blank-page { padding: 0 !important; display: flex; align-items: center; justify-content: center; background: #fff; }
+        .oge-blank-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+        .oge-blank-back { padding: 0 !important; display: flex; align-items: center; justify-content: center; background: #fff; }
+        .oge-blank-back-hint { color: #94a3b8; font-family: 'Segoe UI', sans-serif; font-size: 14px; font-weight: 600; }
 
         @media print {
             html, body { width: 297mm !important; margin: 0 !important; padding: 0 !important; background: #fff !important; }
-            #generatorView, .toolbar, .sheet-label, .overflow-badge { display: none !important; }
+            #generatorView, .toolbar, .sheet-label, .overflow-badge, .oge-blank-back-hint { display: none !important; }
             .task-circle .tc-num { opacity: 1 !important; animation: none !important; }
             .task-circle .tc-icon { display: none !important; }
             .viewport { display: block !important; padding: 0 !important; margin: 0 !important; }
@@ -273,6 +281,19 @@
                                 <span class="vpr-switch-slider"></span>
                             </span>
                         </label>
+                        <label class="vpr-toggle-row" id="ogeBlankToggleRow" for="ogeBlankToggle" style="display: none;">
+                            <span>Печатать с бланками ОГЭ (автопроверка)</span>
+                            <span class="vpr-switch">
+                                <input type="checkbox" id="ogeBlankToggle">
+                                <span class="vpr-switch-slider"></span>
+                            </span>
+                        </label>
+                        <div class="vpr-oge-fields" id="ogeBlankFieldsBox" style="display: none;">
+                            <label class="vpr-oge-field">Код региона (2 ц.)<input type="text" id="ogeRegionCode" maxlength="2" value="50" inputmode="numeric"></label>
+                            <label class="vpr-oge-field">Код ОО (до 6 ц.)<input type="text" id="ogeOrgCode" maxlength="6" value="154" inputmode="numeric"></label>
+                            <label class="vpr-oge-field">Код ППЭ (до 4 ц.)<input type="text" id="ogePpeCode" maxlength="4" value="154" inputmode="numeric"></label>
+                            <label class="vpr-oge-field">Номер аудитории (до 4 ц.)<input type="text" id="ogeRoomNum" maxlength="4" value="325" inputmode="numeric"></label>
+                        </div>
                         <button type="button" class="vpr-btn-main" id="genBtn">✨ Сгенерировать варианты</button>
                     </div>
                 </div>

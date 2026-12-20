@@ -850,6 +850,7 @@ window.initSchoolExplorer = function () {
 
     function openAllPupilsModal() {
         const { ov, bodySlot } = openBaseModal('🏫 Данные всех учеников школы', '1150px', '90vh');
+        ov.dataset.mshAdvanced = '1';
         bodySlot.style.background = '#f1f5f9';
         bodySlot.innerHTML = `<div style="display:flex;justify-content:center;align-items:center;height:100%;color:#2e7d32;font-weight:600;gap:10px;"><div class="mshhlpr-loader-icon">⏳</div><span>Загрузка списка классов школы...</span></div>`;
 
@@ -2716,6 +2717,7 @@ window.initSchoolExplorer = function () {
             if (oldKeys.length) chrome.storage.local.remove(oldKeys);
         });
         const { ov, bodySlot, close } = openBaseModal('📊 Оценки и срезы успеваемости', 'min(1600px, 97vw)', '92vh', 'background:linear-gradient(135deg,#7c3aed,#6d28d9)!important;');
+        ov.dataset.mshAdvanced = '1';
         bodySlot.style.background = '#f8fafc';
         bodySlot.innerHTML = `<div style="display:flex;justify-content:center;align-items:center;height:100%;color:#7c3aed;font-weight:600;gap:10px;"><div class="mshhlpr-loader-icon">⏳</div><span>Инициализация каталогов школы...</span></div>`;
 
@@ -3963,6 +3965,8 @@ window.initSchoolExplorer = function () {
     // =========================================================================
     // 6. ЕДИНОЕ ВНЕДРЕНИЕ ВСЕХ 5 КНОПОК И НАБЛЮДАТЕЛЬ
     // =========================================================================
+    let advancedToolsOn = false;
+
     function injectExplorerButtons() {
         if (location.pathname.replace(/\/$/, '') !== TARGET_PATH) {
             Object.values(BTN_IDS).forEach(id => document.getElementById(id)?.remove());
@@ -3975,14 +3979,15 @@ window.initSchoolExplorer = function () {
 
         const configs = [
             { id: BTN_IDS.ownPupils, text: '👥 Мои ученики', bg: '', action: openOwnPupilsModal },
-            { id: BTN_IDS.allPupils, text: '🏫 Все ученики школы', bg: '', action: openAllPupilsModal },
-            { id: BTN_IDS.marksAnalytics, text: '📊 Оценки', bg: 'background:linear-gradient(135deg,#7c3aed,#6d28d9)!important;', action: openMarksAnalyticsModal },
+            { id: BTN_IDS.allPupils, text: '🏫 Все ученики школы', bg: '', action: openAllPupilsModal, advanced: true },
+            { id: BTN_IDS.marksAnalytics, text: '📊 Оценки', bg: 'background:linear-gradient(135deg,#7c3aed,#6d28d9)!important;', action: openMarksAnalyticsModal, advanced: true },
             { id: BTN_IDS.teachersSch, text: '📅 Расписание учителей', bg: 'background:linear-gradient(135deg,#0284c7,#0369a1)!important;', action: () => openScheduleModal('teachers') },
             { id: BTN_IDS.classesSch, text: '📅 Расписание классов', bg: 'background:var(--mshhlpr-primary-gradient)!important;', action: () => openScheduleModal('classes') }
         ];
 
         let prevBtn = null;
         configs.forEach(cfg => {
+            if (cfg.advanced && !advancedToolsOn) return;
             let btn = document.getElementById(cfg.id);
             if (!btn) {
                 btn = document.createElement('button');
@@ -3997,6 +4002,21 @@ window.initSchoolExplorer = function () {
             prevBtn = btn;
         });
     }
+
+    const setAdvancedTools = on => {
+        const next = on === true;
+        if (next === advancedToolsOn) return;
+        advancedToolsOn = next;
+        if (advancedToolsOn) {
+            injectExplorerButtons();
+        } else {
+            document.getElementById(BTN_IDS.allPupils)?.remove();
+            document.getElementById(BTN_IDS.marksAnalytics)?.remove();
+            document.querySelectorAll('.mshhlpr-modal-overlay[data-msh-advanced]').forEach(el => el.remove());
+        }
+    };
+    chrome.storage.local.get('advancedToolsEnabled', r => setAdvancedTools(r.advancedToolsEnabled));
+    chrome.storage.onChanged.addListener((c, a) => { if (a === 'local' && c.advancedToolsEnabled) setAdvancedTools(c.advancedToolsEnabled.newValue); });
 
     let scheduled = false;
     new MutationObserver(() => {

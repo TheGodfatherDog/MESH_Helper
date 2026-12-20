@@ -10,11 +10,14 @@
 - `scripts/VPRGenerator/vprScanner.js` — модуль загрузки `.pdf`, растровый декодер полосок `VPRBarcode`, окно предпросмотра/ручной привязки и сборщик итоговых `.pdf` и `.zip`.
 - `scripts/VPRGenerator/pythonSandbox.html` — изолированная MV3-песочница (`sandbox` в `manifest.json`) для запуска скриптов заданий `task_*.py` через Brython.
 - `scripts/VPRGenerator/Предметы/<Предмет>/<Параллель>/task_*.py` — Python-генераторы заданий.
+- `scripts/VPRGenerator/Предметы/Информатика/scanRules.js` — подключаемый модуль правил генерации и автопроверки бланков ОГЭ для 9 класса (`window.VPRScanRules['Информатика']`): заполняет поля шапки (`Код региона`, `Код ОО`, `Класс`, `Код ППЭ`, `Номер аудитории`, `Код/Название предмета`, `Дата`, `Фамилия`, `Имя`), размещает шифрованный QR-код и дублирующие сдвоенные полоски `VPRBarcode` (под QR и справа вертикально), распознаёт ответы CNN-моделью с учётом блока замен и формирует `.xlsx` и аннотированный PDF.
+- `scripts/VPRGenerator/Предметы/Информатика/blank_oge_9.pdf` — очищенный одностраничный векторный шаблон бланка ответов № 1 ОГЭ.
+- `scripts/VPRGenerator/Предметы/Информатика/ocr_weights.bin` — квантованные веса компактной CNN (`VOCR`, 59 визуальных классов) для оффлайн-распознавания клеток.
 
 ### Внешние зависимости и интеграции
 - **Библиотеки в `scripts/libs/`**:
   - `brython.min.js`, `brython_stdlib.js` — подключаются в `pythonSandbox.html`.
-  - `pdf.min.js`, `pdf.worker.min.js` (`pdfjs-dist@3.11.174`), `pdf-lib.min.js` (`pdf-lib@1.17.1`), `jszip.min.js` (`jszip@3.10.1`) — подгружаются **лениво** в `vprScanner.js` только при нажатии кнопки сканирования.
+  - `pdf.min.js`, `pdf.worker.min.js` (`pdfjs-dist@3.11.174`), `pdf-lib.min.js` (`pdf-lib@1.17.1`), `jszip.min.js` (`jszip@3.10.1`), `jsQR.min.js` (`jsqr@1.4.0`), `qrious.min.js` — подгружаются **лениво** в `vprScanner.js` и `scanRules.js`.
 - **`background.js`**: обрабатывает сообщение `openVprGenerator` и открывает `vpr.html?sourceTabId=<id>&sourceHost=<host>`, передавая контекст вкладки МЭШ.
 - **`scripts/projectsConfig.js`**: подключается в `vpr.html` для определения `MESH_PROJECTS`, `findProjectByHost` и `getMeshApiBase` при запросах к API МЭШ / Моей Школы.
 
@@ -87,7 +90,7 @@
 
 ### Типы кадров
 1. **Основной кадр (`version = 1`, идентификация)**:
-   - Заголовок (`43 бита`): `version=1 (4)`, `pageNum (2: 0=одностор., 1=лицо, 2=оборот)`, `reserved=0 (2)`, `dd (5)`, `mm (4)`, `yyyy-2025 (7)`, `hh (5)`, `min (6)`, `variantNum (8: 1..255)`.
+   - Заголовок (`43 бита`): `version=1 (4)`, `pageNum (2: 0=одностор., 1=лицо, 2=оборот, 3=бланк ОГЭ)`, `flags (2: бит 0 = режим бланка ОГЭ)`, `dd (5)`, `mm (4)`, `yyyy-2025 (7)`, `hh (5)`, `min (6)`, `variantNum (8: 1..255)`.
    - Строки через `SEP`: `className`, `student`.
 2. **Кадр ответов (`version = 2`, только на главной стороне под основным кодом)**:
    - Открытые первые 3 байта `body`: `[0x20, variantNum & 0xFF, count]`.
