@@ -183,7 +183,6 @@ window.initJournalTools = function () {
             const h = await getHeaders();
             const targetAid = h.aid;
             const dt = new Date();
-            const y = dt.getMonth() >= 8 ? dt.getFullYear() : dt.getFullYear() - 1;
             const todayRu = `${String(dt.getDate()).padStart(2, '0')}.${String(dt.getMonth() + 1).padStart(2, '0')}.${dt.getFullYear()}`;
             const todayIso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
             const isToday = dStr => (dStr === todayRu || dStr === todayIso);
@@ -199,25 +198,34 @@ window.initJournalTools = function () {
                         .map(l => Number(l.id))
                         .filter(Boolean)
                 );
-                classCache.absentIds = (Array.isArray(ecAtt) ? ecAtt : [])
-                    .filter(i => (i.ec_schedule_item_id && todayItemIds.has(Number(i.ec_schedule_item_id))) || (i.date && isToday(i.date)))
-                    .map(i => String(i.student_profile_id));
+                const ecIds = [...new Set(
+                    (Array.isArray(ecAtt) ? ecAtt : [])
+                        .filter(i => (i.ec_schedule_item_id && todayItemIds.has(Number(i.ec_schedule_item_id))) || (i.date && isToday(i.date)))
+                        .map(i => String(i.student_profile_id))
+                )];
+                if (String(classCache.groupId) === String(groupId)) {
+                    classCache.absentIds = ecIds;
+                }
                 return classCache.absentIds;
             }
 
             const lvl = classCache.classLevelId || classCache.profiles.find(p => p.classLevelId)?.classLevelId;
-            if (!lvl) return classCache.absentIds || [];
+            const lvlParam = lvl ? `&class_level_id=${lvl}` : '';
 
-            const attRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/attendances?group_ids=${groupId}&class_level_id=${lvl}&academic_year_id=${targetAid}&start_at=01.09.${y}&stop_at=31.08.${y + 1}&page=1&per_page=1000`, {
+            const attRes = await fetch(`${getApiBase()}/api/ej/core/teacher/v1/attendances?group_ids=${groupId}${lvlParam}&academic_year_id=${targetAid}&start_at=${todayRu}&stop_at=${todayRu}&page=1&per_page=200`, {
                 headers: { ...h, "aid": targetAid, "x-mes-subsystem": "journalw" }
             });
 
             if (attRes.ok) {
-                const att = await attRes.json();
-                if (Array.isArray(att)) {
-                    classCache.absentIds = att
-                        .filter(i => isToday(i.date))
-                        .map(i => String(i.student_profile_id));
+                const attRaw = await attRes.json();
+                const att = Array.isArray(attRaw) ? attRaw : (attRaw?.attendances || attRaw?.data || []);
+                const ids = [...new Set(
+                    att
+                        .filter(i => i && i.student_profile_id && (!i.date || isToday(i.date)))
+                        .map(i => String(i.student_profile_id))
+                )];
+                if (String(classCache.groupId) === String(groupId)) {
+                    classCache.absentIds = ids;
                 }
             }
         } catch (e) {
@@ -2645,13 +2653,17 @@ window.initJournalTools = function () {
             }
             
             const source = raw.user || raw.person || raw;
+            const studentPersonId = raw.person_id || source.person_id || '';
             const fio = source.full_name || raw.user_name || `${source.last_name} ${source.first_name} ${source.middle_name || ''}`.trim();
             let peGroup = '—';
             if (raw.physical_training_group_id) peGroup = {1:'Основная (1)', 2:'Подгот-ая (2)', 3:'Спец. А (3)', 4:'Спец. Б (4)'}[raw.physical_training_group_id] || `Группа ${raw.physical_training_group_id}`;
 
             let parentsHtml = (raw.parents || []).map(p => `
                 <div class="mshhlpr-parent-card">
-                    <div style="font-weight: bold; color: #2e7d32; margin-bottom: 8px; font-size: 16px;">👥 ${p.type || 'Родитель'}: ${p.name || 'Имя не указано'}</div>
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
+                        <div style="font-weight: bold; color: #2e7d32; font-size: 16px; min-width: 0;">👥 ${p.type || 'Родитель'}: ${p.name || 'Имя не указано'}</div>
+                        <a data-msh-max-person-id="${p.person_id || p.user?.person_id || ''}" data-msh-max-variant="parent" target="_blank" rel="noopener noreferrer" style="display: none; align-items: center; gap: 4px; background: #eef2ff; color: #3b5bdb; border: 1px solid #c7d2fe; border-radius: 6px; padding: 4px 10px; font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; flex-shrink: 0;">💬 Написать в MAX</a>
+                    </div>
                     <div style="font-size: 15px; color: #444; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                         <div>📞 ${p.phone_number || '—'}</div>
                         <div>📧 ${p.email ? `<a href="mailto:${p.email}" style="color: #2e7d32;">${p.email}</a>` : '—'}</div>
@@ -2668,9 +2680,14 @@ window.initJournalTools = function () {
                     <div style="display: flex; gap: 12px; margin-top: 15px; width: 100%; align-items: center; flex-wrap: wrap;">
                         <span class="mshhlpr-badge mshhlpr-badge-green" style="background: rgba(255,255,255,0.2); color: white; border: none; padding: 8px 14px; font-size: 14px;">🎓 Класс: ${raw.class_unit?.name || classCache.className || '—'}</span>
                         <span class="mshhlpr-badge mshhlpr-badge-green" style="background: rgba(255,255,255,0.2); color: white; border: none; padding: 8px 14px; font-size: 14px;">👨‍🏫 Кл. рук: ${mentorName}</span>
-                        <a href="${window.location.origin}/teacher/group-management/student-card/${raw.id}" target="_blank" style="margin-left: auto; text-decoration: none;">
-                            <button class="mshhlpr-universal-toggle-btn" style="background: white !important; color: #2e7d32 !important; border: none !important; padding: 8px 16px !important; cursor: pointer; font-size: 14px !important;">🔗 Открыть профиль</button>
-                        </a>
+                        <div style="margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <a data-msh-max-person-id="${studentPersonId}" data-msh-max-variant="header" target="_blank" rel="noopener noreferrer" style="display: none; text-decoration: none;">
+                                <button type="button" class="mshhlpr-universal-toggle-btn" style="background: rgba(255,255,255,0.95) !important; color: #3b5bdb !important; border: none !important; padding: 8px 16px !important; cursor: pointer; font-size: 14px !important; white-space: nowrap;">💬 Написать в MAX</button>
+                            </a>
+                            <a href="${window.location.origin}/teacher/group-management/student-card/${raw.id}" target="_blank" style="text-decoration: none;">
+                                <button class="mshhlpr-universal-toggle-btn" style="background: white !important; color: #2e7d32 !important; border: none !important; padding: 8px 16px !important; cursor: pointer; font-size: 14px !important;">🔗 Открыть профиль</button>
+                            </a>
+                        </div>
                     </div>
                 </div>
                 <div class="mshhlpr-modal-body" style="flex-direction: column; padding: 30px; background: #f8f9fa; gap: 25px; overflow-y: auto;">
@@ -2703,6 +2720,7 @@ window.initJournalTools = function () {
                 </div>
             </div>`;
             ov.querySelector('.mshhlpr-modal-close').onclick = close;
+            window.hydrateMeshMaxButtons?.(ov);
         } catch (e) {
             ov.innerHTML = `<div class="mshhlpr-modal-content" style="width: 400px; padding: 30px; text-align: center;"><h3 style="color: #e74c3c; margin-top: 0;">❌ Ошибка загрузки</h3><p style="font-size: 14px; color: #555;">${e.message}</p><button class="mshhlpr-universal-toggle-btn" style="margin-top: 15px; justify-content: center; background: #e74c3c !important;" onclick="this.closest('.mshhlpr-modal-overlay').remove()">Закрыть</button></div>`;
         }

@@ -129,7 +129,10 @@ window.initSchoolExplorer = function () {
     function buildFullCardHtml(info, opts = {}) {
         const parentsHtml = (info.parents || []).map(p => `
             <div style="background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:10px;margin-bottom:6px;">
-                <div style="font-weight:700;color:#2e7d32;font-size:13px;">👤 ${p.type || 'Представитель'}: ${p.name || 'Имя не указано'}</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <div style="font-weight:700;color:#2e7d32;font-size:13px;min-width:0;">👤 ${p.type || 'Представитель'}: ${p.name || 'Имя не указано'}</div>
+                    <a data-msh-max-person-id="${p.person_id || p.user?.person_id || ''}" data-msh-max-variant="parent-compact" target="_blank" rel="noopener noreferrer" style="display:none;align-items:center;gap:4px;background:#eef2ff;color:#3b5bdb;border:1px solid #c7d2fe;border-radius:5px;padding:2px 8px;font-size:11.5px;font-weight:600;text-decoration:none;white-space:nowrap;flex-shrink:0;">💬 MAX</a>
+                </div>
                 <div style="font-size:12px;color:#475569;display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:4px;">
                     <div>📞 ${p.phone_number || '—'}</div><div>📧 ${p.email ? `<a href="mailto:${p.email}" style="color:#2e7d32">${p.email}</a>` : '—'}</div>
                     <div style="grid-column:span 2;color:#64748b;">СНИЛС: ${p.snils || '—'}</div>
@@ -146,7 +149,7 @@ window.initSchoolExplorer = function () {
                 <div style="display:flex;gap:8px;margin-top:10px;width:100%;align-items:center;flex-wrap:wrap;">
                     <span class="mshhlpr-badge mshhlpr-badge-green" style="${BADGE_STYLE}">🎓 Класс: ${info.cls}</span>
                     <span class="mshhlpr-badge mshhlpr-badge-green" style="${BADGE_STYLE}">👩‍🏫 Кл. рук: <span id="msh-c-mentor">${info.mentor}</span></span>
-                    ${opts.profileLink ? `<a href="${location.origin}/teacher/group-management/student-card/${info.id}" target="_blank" style="margin-left:auto;text-decoration:none;"><button class="mshhlpr-universal-toggle-btn" style="background:#fff!important;color:#2e7d32!important;border:none!important;padding:4px 10px!important;cursor:pointer;font-size:12px!important;">🔗 Профиль в МЭШ</button></a>` : ''}
+                    ${opts.profileLink ? `<div style="margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><a data-msh-max-person-id="${info.personId || ''}" data-msh-max-variant="header" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:none;"><button type="button" class="mshhlpr-universal-toggle-btn" style="background:#fff!important;color:#3b5bdb!important;border:none!important;padding:4px 10px!important;cursor:pointer;font-size:12px!important;white-space:nowrap;">💬 Написать в MAX</button></a><a href="${location.origin}/teacher/group-management/student-card/${info.id}" target="_blank" style="text-decoration:none;"><button class="mshhlpr-universal-toggle-btn" style="background:#fff!important;color:#2e7d32!important;border:none!important;padding:4px 10px!important;cursor:pointer;font-size:12px!important;">🔗 Профиль в МЭШ</button></a></div>` : ''}
                 </div>
             </div>
             <div style="display:flex;flex-direction:column;padding:14px 0;gap:12px;">
@@ -468,11 +471,12 @@ window.initSchoolExplorer = function () {
             const id = st["ID System"] || st.id;
 
             detailsCard.innerHTML = buildFullCardHtml({
-                id, fio: st["ФИО"], cls: st.cleanCls || st["Класс"] || '—', mentor: 'загрузка...',
+                id, personId: st.personId || '', fio: st["ФИО"], cls: st.cleanCls || st["Класс"] || '—', mentor: 'загрузка...',
                 age: st["Возраст"], sex: st["Пол"] === 'М' ? '👦 Муж' : (st["Пол"] === 'Ж' ? '👧 Жен' : '—'),
                 birthDate: st["Дата рождения"], snils: st["СНИЛС"], phone: st["Телефон"], email: st["Email"],
                 login: st["Логин МЭШ"], absences: '⏳ ...', peGroup: st["Группа здоровья"], parents: st.rawParents
             }, { profileLink: true, statusFooter: true });
+            window.hydrateMeshMaxButtons?.(detailsCard);
 
             activeAbort?.abort();
             activeAbort = new AbortController();
@@ -487,6 +491,14 @@ window.initSchoolExplorer = function () {
                 const att = live.non_attendance || 0;
                 aEl.textContent = att; aEl.style.color = att > 30 ? '#dc2626' : '#1e293b';
                 sEl.innerHTML = '✅ Данные сверены с сервером';
+                const livePid = live.person_id || live.user?.person_id || '';
+                if (livePid) {
+                    const stMaxEl = detailsCard.querySelector('.mshhlpr-modal-header a[data-msh-max-person-id]');
+                    if (stMaxEl && !stMaxEl.dataset.mshMaxPersonId) {
+                        stMaxEl.dataset.mshMaxPersonId = livePid;
+                    }
+                    window.hydrateMeshMaxButtons?.(detailsCard);
+                }
             } else {
                 mEl.textContent = '—'; aEl.textContent = '—';
                 sEl.textContent = '⚡ Показаны локальные данные';
@@ -608,7 +620,7 @@ window.initSchoolExplorer = function () {
         const fmtP = p => p ? `[${p.type || 'Представитель'}] ${p.name || ''}\nТел: ${p.phone_number || '—'}\nEmail: ${p.email || '—'}\nСНИЛС: ${p.snils || '—'}` : '';
 
         return {
-            "ID System": raw.id, "Класс": cls, "ФИО": fio,
+            "ID System": raw.id, personId: raw.person_id || raw.user?.person_id || '', "Класс": cls, "ФИО": fio,
             "Пол": (u.sex || raw.sex) === 'male' ? 'М' : ((u.sex || raw.sex) === 'female' ? 'Ж' : '—'),
             "Дата рождения": u.birth_date || raw.birth_date || '—', "Возраст": raw.age ? `${raw.age} лет` : '—',
             "Телефон": u.phone_number || raw.phone_number || '—', "Email": u.email || raw.email || '—',
@@ -1330,7 +1342,7 @@ window.initSchoolExplorer = function () {
             if (!live || (!u.last_name && !u.full_name && !live.snils)) return renderShortCard();
 
             detailsEl.innerHTML = buildFullCardHtml({
-                id: st.id, fio: st.fio, cls: st.className || st.cleanCls, mentor: live.mentors?.[0]?.name || st.mentorName,
+                id: st.id, personId: live.person_id || u.person_id || '', fio: st.fio, cls: st.className || st.cleanCls, mentor: live.mentors?.[0]?.name || st.mentorName,
                 age: live.age ? `${live.age} лет` : '—',
                 sex: (u.sex || live.sex) === 'male' ? '👦 Муж' : ((u.sex || live.sex) === 'female' ? '👧 Жен' : '—'),
                 birthDate: u.birth_date || live.birth_date, snils: live.snils,
@@ -1339,6 +1351,7 @@ window.initSchoolExplorer = function () {
                 absences: live.non_attendance, peGroup: PE_GROUPS[live.physical_training_group_id],
                 parents: live.parents
             }, { backBtn: true, profileLink: true });
+            window.hydrateMeshMaxButtons?.(detailsEl);
             bindBack();
         }
 
@@ -2115,6 +2128,20 @@ window.initSchoolExplorer = function () {
             allGroupIds = [...new Set(schList.map(x => Number(x.group_id)).filter(Boolean))];
         }
 
+        if (!allStudentIds.size && allGroupIds.length) {
+            for (let i = 0; i < allGroupIds.length; i += 50) {
+                const chunk = allGroupIds.slice(i, i + 50);
+                const gRaw3 = await marksApiGet(
+                    `${getApiBase()}/api/ej/plan/teacher/v1/groups?group_ids=${chunk.join(',')}&academic_year_id=${state.aid}&with_periods_schedule_id=true&with_teacher_loads=true&per_page=200`,
+                    'journalw',
+                    signal
+                ).catch(() => null);
+                const gList3 = Array.isArray(gRaw3) ? gRaw3 : (gRaw3?.groups || []);
+                gList3.forEach(parseGroup);
+            }
+            if (signal?.aborted) return null;
+        }
+
         onProgress?.(55, 'Загрузка оценок и периодов...');
         const pickMostFrequent = map => {
             let bestId = null, maxCnt = 0;
@@ -2126,13 +2153,15 @@ window.initSchoolExplorer = function () {
 
         const pupilsMap = {};
         const stList = Array.isArray(stRaw) ? stRaw : (stRaw?.student_profiles || stRaw?.data || []);
-        const actualStudentIds = new Set();
+        // Сначала берём ВСЕХ учеников класса из групп (как будто они не мои),
+        // затем догружаем/обогащаем доступными профилями учителя (ФИО, переводы и т.д.).
+        const studentIdSet = new Set(allStudentIds);
         const allGroupIdsSet = new Set(allGroupIds);
         const transferredIds = [];
         stList.forEach(st => {
             const id = Number(st?.id);
             if (!id) return;
-            actualStudentIds.add(id);
+            studentIdSet.add(id);
             const fio = extractStudentFio(st);
             if (fio) pupilsMap[id] = fio;
             if (Array.isArray(st.groups) && st.groups.some(g => {
@@ -2143,7 +2172,7 @@ window.initSchoolExplorer = function () {
             }
         });
 
-        const sIdArr = actualStudentIds.size > 0 ? Array.from(actualStudentIds) : Array.from(allStudentIds);
+        const sIdArr = Array.from(studentIdSet);
         const missingNameIds = sIdArr.filter(id => !pupilsMap[id]);
         const nameChunks = [];
         for (let i = 0; i < missingNameIds.length; i += 100) nameChunks.push(missingNameIds.slice(i, i + 100));
@@ -2160,7 +2189,10 @@ window.initSchoolExplorer = function () {
 
         let periodData = periodDataInit;
         namePages.flat().forEach(p => {
-            if (p) pupilsMap[p.id || p.profile_id] = p.full_name || `${p.last_name} ${p.first_name}`;
+            const pid = p && (p.id || p.profile_id);
+            if (!pid) return;
+            const fullName = p.full_name || p.name || [p.last_name, p.first_name, p.middle_name].filter(Boolean).join(' ').trim();
+            if (fullName) pupilsMap[pid] = fullName;
         });
         const studentsList = sIdArr.map(id => ({
             id,
@@ -3319,6 +3351,7 @@ window.initSchoolExplorer = function () {
                 const u = live?.user || live?.person || live || {};
                 const cardHtml = buildFullCardHtml({
                     id: studentObj.id,
+                    personId: live?.person_id || u.person_id || '',
                     fio: studentObj.name,
                     cls: currentCacheData?.className || '—',
                     mentor: live?.mentors?.[0]?.name || currentCacheData?.mentorName || '—',
@@ -3340,6 +3373,7 @@ window.initSchoolExplorer = function () {
                         ${cardHtml}
                     </div>
                 `;
+                window.hydrateMeshMaxButtons?.(profilePane);
             }
 
             if (!needsShell && (bodySlot.dataset.renderedSort !== currentSort || bodySlot.dataset.renderedPeriod !== curPeriodKey)) {

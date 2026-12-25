@@ -646,4 +646,122 @@
         if (document.readyState === 'complete' || document.readyState === 'interactive') initToggle();
         else window.addEventListener('DOMContentLoaded', initToggle);
     })();
+
+    // =========================================================================
+    // 8. ПОЛУЧЕНИЕ ССЫЛОК MAX (CHECK-FOR-MAX-USER)
+    // =========================================================================
+    (() => {
+        const maxInfoCache = new Map();
+        const maxInfoInFlight = new Map();
+
+        window.fetchMeshMaxInfo = async function (personId) {
+            const key = String(personId || '').trim();
+            if (!key) return { status: 'none', link: null };
+            if (maxInfoCache.has(key)) return maxInfoCache.get(key);
+            if (maxInfoInFlight.has(key)) return maxInfoInFlight.get(key);
+
+            const task = (async () => {
+                try {
+                    const auth = (typeof getMeshAuthSession === 'function') ? await getMeshAuthSession() : null;
+                    if (!auth?.token) return { status: 'error', link: null };
+                    const apiBase = (typeof getMeshApiBase === 'function') ? getMeshApiBase() : location.origin;
+                    const res = await fetch(`${apiBase}/api/aupd/v2/external-partners/check-for-max-user?person_id=${encodeURIComponent(key)}`, {
+                        headers: {
+                            'accept': 'application/json',
+                            'authorization': `Bearer ${auth.token}`,
+                            ...(auth.profileId ? { 'profile-id': String(auth.profileId) } : {}),
+                            ...(auth.aid ? { 'aid': String(auth.aid) } : {}),
+                            'x-mes-subsystem': 'teachermp',
+                            'x-mes-hostid': '9',
+                            'x-mes-roleid': '9'
+                        }
+                    });
+                    if (res.status === 204 || res.status === 404) {
+                        const info = { status: 'none', link: null };
+                        maxInfoCache.set(key, info);
+                        return info;
+                    }
+                    if (!res.ok) return { status: 'error', link: null };
+                    const data = await res.json().catch(() => null);
+                    const link = (typeof data?.max_link === 'string' && data.max_link.trim()) ? data.max_link.trim() : null;
+                    let info;
+                    if (link) {
+                        info = { status: 'ok', link };
+                    } else if (data?.max_id) {
+                        info = { status: 'private', link: null };
+                    } else {
+                        info = { status: 'none', link: null };
+                    }
+                    maxInfoCache.set(key, info);
+                    return info;
+                } catch (e) {
+                    return { status: 'error', link: null };
+                } finally {
+                    maxInfoInFlight.delete(key);
+                }
+            })();
+
+            maxInfoInFlight.set(key, task);
+            return task;
+        };
+
+        window.fetchMeshMaxLink = async function (personId) {
+            return (await window.fetchMeshMaxInfo(personId))?.link || null;
+        };
+
+        window.hydrateMeshMaxButtons = function (rootEl) {
+            if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+            const anchors = Array.from(rootEl.querySelectorAll('a[data-msh-max-person-id]'));
+            anchors.forEach(el => {
+                const pid = String(el.dataset.mshMaxPersonId || '').trim();
+                if (!pid) return;
+                window.fetchMeshMaxInfo(pid).then(info => {
+                    if (!el.isConnected || !info || info.status === 'error') return;
+
+                    if (info.status === 'ok') {
+                        el.href = info.link;
+                        el.style.pointerEvents = '';
+                        el.title = 'Открыть диалог в MAX';
+                        el.style.display = 'inline-flex';
+                        return;
+                    }
+
+                    const isPrivate = info.status === 'private';
+                    const variant = el.dataset.mshMaxVariant || 'parent';
+                    el.removeAttribute('href');
+                    el.style.pointerEvents = 'none';
+                    el.style.cursor = 'default';
+                    el.style.display = 'inline-flex';
+                    el.title = isPrivate
+                        ? 'Аккаунт MAX есть, но ссылка скрыта настройками приватности'
+                        : 'Аккаунт MAX не подключён';
+
+                    if (variant === 'header') {
+                        const btn = el.querySelector('button');
+                        if (btn) {
+                            btn.style.setProperty('background', 'rgba(255,255,255,0.18)', 'important');
+                            btn.style.setProperty('color', 'rgba(255,255,255,0.88)', 'important');
+                            btn.style.setProperty('border', '1px solid rgba(255,255,255,0.28)', 'important');
+                            btn.style.setProperty('cursor', 'default', 'important');
+                            btn.style.setProperty('box-shadow', 'none', 'important');
+                            btn.textContent = isPrivate ? '🔒 MAX скрыт' : 'MAX не подключён';
+                        } else {
+                            el.textContent = isPrivate ? '🔒 MAX скрыт' : 'MAX не подключён';
+                        }
+                    } else {
+                        el.style.background = '#f1f5f9';
+                        el.style.color = '#64748b';
+                        el.style.borderColor = '#e2e8f0';
+                        if (isPrivate) {
+                            el.textContent = '🔒 MAX скрыт';
+                        } else if (variant === 'parent-compact') {
+                            el.textContent = 'Нет MAX';
+                        } else {
+                            el.textContent = 'MAX не подключён';
+                        }
+                    }
+                });
+            });
+        };
+    })();
 })();
